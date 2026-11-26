@@ -253,6 +253,21 @@ app says "not available" on it while satellite is off):
    modem"; plug it back in and tap the test: "detected".
 5. On a CollarEdge: no modem line in the Status card, the panel says the type has no modem port.
 
+## VHF beacon sound preview (2026-11-26, listening test pending)
+
+The VHF panel shows one burst as a strip and plays it (see README, Guided settings). Headless
+checks cover the strip, the scheduled tones, the animation and the stop on fold; nobody has
+compared it with a real receiver yet. Verify with a VHF tracking receiver next to SP051307:
+
+1. Set 3 pulses, 250 ms apart, 18 ms each, every 2 s, apply, switch the beacon on: the
+   receiver's beeps and Play's beeps have the same rhythm (count, spacing, repeat). Note how
+   much later than every 2 s the real bursts come while GPS or LoRaWAN is busy.
+2. Long pulses (e.g. 200 ms) and many pulses (e.g. 20 at 100 ms): the preview still matches;
+   with a burst longer than the interval, the summary says the next burst waits for it.
+3. On a phone (Android Chrome, and Bluefy on an iPhone): Play makes sound (check the mute
+   switch on the iPhone), the lamp flashes in time, and folding the panel or switching apps
+   stops it. Same in the composer.
+
 ## CMDQ switch-on warning, scrolling overlays (2026-11-13, hardware test pending)
 
 1. On a collar with CMDQ off, set a search interval (e.g. 3 min), switch CMDQ on in the panel

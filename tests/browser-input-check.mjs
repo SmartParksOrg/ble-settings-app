@@ -224,6 +224,49 @@ async function nightInterval(tag) {
   check(`${tag} night interval: backspace does not switch it off`, cleared.value === '' && !cleared.disabled && !cleared.hiddenParent && cleared.focused && cleared.toggle === true && cleared.committed === '3600', cleared);
   check(`${tag} night interval: typing 2 commits 7200 s`, typed.value === '2' && typed.committed === '7200' && typed.toggle === true, typed);
 }
+// VHF beacon preview (both pages): the strip follows the pulse settings, Play schedules one tone
+// per pulse and burst, the lamp and playhead move, and folding the panel stops the sound.
+async function vhfPreview(tag) {
+  const row = '#panel-vhf .panel-field-vhf-preview';
+  await evaluate(`(() => {
+    window.__vhfAudio = { opens: 0, contexts: 0, closed: 0 };
+    const ramp = AudioParam.prototype.linearRampToValueAtTime;
+    AudioParam.prototype.linearRampToValueAtTime = function (value, time) { if (value > 0) window.__vhfAudio.opens += 1; return ramp.call(this, value, time); };
+    const Ctx = window.AudioContext;
+    window.AudioContext = class extends Ctx { constructor(...a) { super(...a); window.__vhfAudio.contexts += 1; }
+      close() { window.__vhfAudio.closed += 1; return super.close(); } };
+    document.getElementById('panel-vhf').open = true; })()`);
+  const read = () => evaluate(`(() => { const r = ${q(row)}; return { pulses: r.querySelectorAll('.panel-vhf-pulse').length,
+    summary: r.querySelector('.panel-vhf-summary').textContent, button: r.querySelector('.panel-vhf-play').textContent,
+    axis: r.querySelector('.panel-vhf-axis').lastChild.textContent, status: r.querySelector('.panel-vhf-status').textContent,
+    lamp: r.querySelector('.panel-vhf-lamp').classList.contains('is-on'), playhead: !r.querySelector('.panel-vhf-playhead').classList.contains('hidden'),
+    audio: window.__vhfAudio }; })()`);
+  const initial = await read();
+  check(`${tag} VHF preview shows one default pulse and its timing`, initial.pulses === 1 && initial.summary === '1 pulse of 18 ms; every 2 seconds.' && initial.axis === '268 ms' && /Beacon is off/.test(initial.status), initial);
+
+  const sel = panelInput('vhf_num_of_packets_per_burst');
+  await focus(sel);
+  await evaluate(`${q(sel)}.select()`);
+  await keys.backspace();
+  await keys.type('3');
+  await blur(sel);
+  const edited = await read();
+  check(`${tag} VHF preview follows "Pulses per burst" = 3`, edited.pulses === 3 && edited.summary === '3 pulses of 18 ms, 250 ms apart (554 ms); every 2 seconds.' && edited.axis === '804 ms', edited);
+
+  const tapped = await focus(`${row} .panel-vhf-play`);
+  const playing = await read();
+  let lampSeen = false, playheadSeen = false;
+  for (let i = 0; i < 40 && !(lampSeen && playheadSeen); i += 1) {
+    const s = await read(); lampSeen = lampSeen || s.lamp; playheadSeen = playheadSeen || s.playhead; await sleep(15);
+  }
+  // Every 2 s repeats 5 bursts (12 s of play at most): 3 pulses x 5 bursts = 15 tones.
+  check(`${tag} VHF preview Play schedules a tone per pulse and burst`, playing.button === 'Stop' && playing.audio.contexts === 1 && playing.audio.opens === 15, { tapped, playing });
+  check(`${tag} VHF preview animates the lamp and the playhead`, lampSeen && playheadSeen, { lampSeen, playheadSeen });
+  await evaluate(`document.getElementById('panel-vhf').open = false`);
+  await sleep(150);
+  const folded = await read();
+  check(`${tag} VHF preview stops when the panel is folded`, folded.button === 'Play' && folded.audio.closed === 1 && !folded.lamp, folded);
+}
 async function minSatellites(tag) {
   const key = 'ublox_min_satellites', sel = panelInput(key);
   await clickIfNot(panelToggle(key));
@@ -1178,7 +1221,7 @@ async function offlineCache(tag) {
 try {
   for (const page of (process.env.ONLY ? [`/${process.env.ONLY}.html`] : ['/composer.html', '/index.html'])) {
     const tag = `[${page.slice(1, -5)} ${ios ? 'ios' : mobile ? 'mobile' : 'desktop'}]`;
-    const scenarios = [fixInterval, nightInterval, minSatellites, coordinate, utcHour, listInterval, exportPath];
+    const scenarios = [fixInterval, nightInterval, minSatellites, coordinate, utcHour, listInterval, exportPath, vhfPreview];
     if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, dfuPage, offlineCache);
     for (const scenario of scenarios.filter(f => !process.env.SCENARIO || process.env.SCENARIO.split(',').includes(f.name))) {
       await loadPage(page);

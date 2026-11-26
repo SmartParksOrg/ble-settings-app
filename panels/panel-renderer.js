@@ -837,8 +837,265 @@
     return row;
   }
 
+  // A field's help text under the row; with COLLAPSIBLE_HELP behind an "i" button in its head
+  // (inserted before `beforeNode`, or at the end of the head).
+  function attachHelp(row, head, beforeNode, help, labelText) {
+    if (!help) return;
+    const helpNode = el('div', 'panel-field-help', help);
+    if (COLLAPSIBLE_HELP) {
+      helpNode.classList.add('panel-field-help-collapsible');
+      helpNode.hidden = true;
+      const info = el('button', 'panel-info-button', 'i');
+      info.type = 'button';
+      info.title = 'Show explanation';
+      info.setAttribute('aria-label', `Explain ${labelText}`);
+      info.setAttribute('aria-expanded', 'false');
+      info.addEventListener('click', () => {
+        const open = helpNode.hidden;
+        helpNode.hidden = !open;
+        info.setAttribute('aria-expanded', String(open));
+        info.classList.toggle('is-open', open);
+        info.title = open ? 'Hide explanation' : 'Show explanation';
+      });
+      head.insertBefore(info, beforeNode || null);
+    }
+    row.appendChild(helpNode);
+  }
+
+  // ---- VHF beacon preview -------------------------------------------------------------
+  // Draws one burst of the VHF beacon as a Morse-like strip (pulse length, spacing, count) from
+  // the effective values, and plays it with a moving playhead, a flashing lamp and the sound a
+  // tracking receiver makes: a tone while the carrier is on, over faint receiver hiss. The
+  // timing is the firmware's (engine.vhfBeaconPattern); the pitch is the receiver's choice, so a
+  // fixed 1 kHz tone stands in for it. Bursts are repeated at the real interval while it is 10 s
+  // or shorter; a longer interval plays one burst and says when the next one would come.
+  const VHF_TONE_HZ = 1000;
+  const VHF_MAX_PLAY_MS = 30000;
+  const VHF_REPEAT_LIMIT_MS = 10000;
+  let activeVhfPlayer = null;
+
+  function stopActiveVhfPlayer() {
+    if (activeVhfPlayer) activeVhfPlayer.stop();
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopActiveVhfPlayer(); });
+  }
+
+  function vhfPlaybackPlan(pattern) {
+    const period = pattern.periodMs;
+    const bursts = period !== null && period <= VHF_REPEAT_LIMIT_MS
+      ? Math.max(2, Math.min(5, Math.floor(12000 / period)))
+      : 1;
+    const starts = [];
+    for (let i = 0; i < bursts; i += 1) starts.push(i * (period || 0));
+    const lastEnd = starts[starts.length - 1] + pattern.audibleMs;
+    return { starts, totalMs: Math.min(VHF_MAX_PLAY_MS, lastEnd) + 250, cut: lastEnd > VHF_MAX_PLAY_MS };
+  }
+
+  function startVhfAudio(pattern, plan) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended' && ctx.resume) ctx.resume().catch(() => null);
+    const t0 = ctx.currentTime + 0.08;
+    const end = t0 + plan.totalMs / 1000;
+    const master = ctx.createGain();
+    master.gain.value = 0.5;
+    master.connect(ctx.destination);
+
+    // Receiver hiss: band-limited white noise, quiet enough that the beeps stand out.
+    const noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const samples = noise.getChannelData(0);
+    for (let i = 0; i < samples.length; i += 1) samples[i] = Math.random() * 2 - 1;
+    const hiss = ctx.createBufferSource();
+    hiss.buffer = noise;
+    hiss.loop = true;
+    const band = ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.frequency.value = 1500;
+    band.Q.value = 0.7;
+    const hissGain = ctx.createGain();
+    hissGain.gain.value = 0.05;
+    hiss.connect(band).connect(hissGain).connect(master);
+    hiss.start(t0);
+    hiss.stop(end);
+
+    // The tone runs throughout; its gain opens for every pulse with short ramps so the edges do
+    // not click.
+    const tone = ctx.createOscillator();
+    tone.type = 'sine';
+    tone.frequency.value = VHF_TONE_HZ;
+    const toneGain = ctx.createGain();
+    toneGain.gain.setValueAtTime(0, t0);
+    tone.connect(toneGain).connect(master);
+    plan.starts.forEach(burstStart => {
+      pattern.pulses.forEach(pulse => {
+        const startMs = burstStart + pulse.start;
+        if (startMs >= VHF_MAX_PLAY_MS) return;
+        const on = t0 + startMs / 1000;
+        const length = Math.min(pulse.duration, VHF_MAX_PLAY_MS - startMs) / 1000;
+        const ramp = Math.min(0.002, length / 4);
+        toneGain.gain.setValueAtTime(0, on);
+        toneGain.gain.linearRampToValueAtTime(0.6, on + ramp);
+        toneGain.gain.setValueAtTime(0.6, on + length - ramp);
+        toneGain.gain.linearRampToValueAtTime(0, on + length);
+      });
+    });
+    tone.start(t0);
+    tone.stop(end);
+    return { ctx, t0 };
+  }
+
+  function renderVhfPreview(field, host, state) {
+    const required = ['vhf_num_of_packets_per_burst', 'vhf_single_pulse_duration_ms', 'vhf_time_between_packets_ms'];
+    if (required.some(key => !host.getSetting(key))) return null;
+    const row = el('div', 'panel-field panel-field-vhf-preview');
+    const head = el('div', 'panel-field-head');
+    head.appendChild(el('span', 'panel-field-label', field.label || 'Beacon sound'));
+    row.appendChild(head);
+
+    const box = el('div', 'panel-vhf');
+    const controls = el('div', 'panel-vhf-controls');
+    const play = el('button', 'secondary panel-vhf-play', 'Play');
+    play.type = 'button';
+    play.setAttribute('aria-pressed', 'false');
+    const lamp = el('span', 'panel-vhf-lamp');
+    lamp.setAttribute('aria-hidden', 'true');
+    const status = el('span', 'panel-vhf-status', '');
+    status.setAttribute('aria-live', 'polite');
+    controls.appendChild(play);
+    controls.appendChild(lamp);
+    controls.appendChild(status);
+    box.appendChild(controls);
+
+    const track = el('div', 'panel-vhf-track');
+    const playhead = el('div', 'panel-vhf-playhead hidden');
+    const axis = el('div', 'panel-vhf-axis');
+    const axisStart = el('span', null, '0');
+    const axisEnd = el('span', null, '');
+    axis.appendChild(axisStart);
+    axis.appendChild(axisEnd);
+    box.appendChild(track);
+    box.appendChild(axis);
+    const summary = el('div', 'panel-vhf-summary', '');
+    box.appendChild(summary);
+    row.appendChild(box);
+    attachHelp(row, head, null, field.help, field.label || 'Beacon sound');
+
+    let pattern = null;
+    let signature = '';
+    let pulseNodes = [];
+    let player = null;
+
+    function drawTrack() {
+      track.innerHTML = '';
+      pulseNodes = pattern.pulses.map(pulse => {
+        const node = el('div', 'panel-vhf-pulse');
+        node.style.left = `${(pulse.start / pattern.busyMs) * 100}%`;
+        node.style.width = `${(pulse.duration / pattern.busyMs) * 100}%`;
+        track.appendChild(node);
+        return node;
+      });
+      track.appendChild(playhead);
+      axisEnd.textContent = engine.formatMilliseconds(pattern.busyMs);
+      track.setAttribute('role', 'img');
+      track.setAttribute('aria-label', `One burst: ${engine.describeVhfBeacon(pattern)}`);
+    }
+
+    function setIdleStatus() {
+      status.textContent = pattern && !pattern.enabled ? 'Beacon is off; this is how it will sound when on.' : '';
+    }
+
+    function stop() {
+      if (!player) return;
+      const current = player;
+      player = null;
+      if (activeVhfPlayer && activeVhfPlayer.owner === row) activeVhfPlayer = null;
+      cancelAnimationFrame(current.frame);
+      if (current.audio) current.audio.ctx.close().catch(() => null);
+      play.textContent = 'Play';
+      play.setAttribute('aria-pressed', 'false');
+      row.classList.remove('is-playing');
+      lamp.classList.remove('is-on');
+      pulseNodes.forEach(node => node.classList.remove('is-lit'));
+      playhead.classList.add('hidden');
+      setIdleStatus();
+    }
+
+    function start() {
+      stopActiveVhfPlayer();
+      const plan = vhfPlaybackPlan(pattern);
+      const audio = startVhfAudio(pattern, plan);
+      const startedAt = performance.now() + 80;
+      // The clock is the audio context's while it runs, so the lamp follows the sound; a context
+      // the browser keeps suspended (no sound allowed) leaves the animation on the page clock.
+      const now = () => (audio && audio.ctx.state === 'running'
+        ? (audio.ctx.currentTime - audio.t0) * 1000
+        : performance.now() - startedAt);
+      player = { audio, frame: 0 };
+      activeVhfPlayer = { owner: row, stop };
+      play.textContent = 'Stop';
+      play.setAttribute('aria-pressed', 'true');
+      row.classList.add('is-playing');
+      const tick = () => {
+        if (!player) return;
+        // Folding the panel, leaving the page or remounting the panels ends playback.
+        // (A closed <details> hides its content without display: none in current Chrome, so
+        // the check looks for a closed ancestor instead of a missing offsetParent.)
+        if (!row.isConnected || row.closest('details:not([open]), .hidden')) { stop(); return; }
+        const elapsed = now();
+        if (elapsed >= plan.totalMs) { stop(); return; }
+        let index = 0;
+        for (let i = plan.starts.length - 1; i >= 0; i -= 1) {
+          if (elapsed >= plan.starts[i]) { index = i; break; }
+        }
+        const within = elapsed - plan.starts[index];
+        const inBurst = elapsed >= 0 && within <= pattern.busyMs;
+        let lit = false;
+        pattern.pulses.forEach((pulse, i) => {
+          const on = inBurst && within >= pulse.start && within < pulse.start + pulse.duration;
+          if (on) lit = true;
+          pulseNodes[i].classList.toggle('is-lit', inBurst && within >= pulse.start);
+        });
+        lamp.classList.toggle('is-on', lit);
+        playhead.classList.toggle('hidden', !inBurst);
+        if (inBurst) playhead.style.left = `${Math.min(100, (within / pattern.busyMs) * 100)}%`;
+        const burstLabel = plan.starts.length > 1 ? `Burst ${index + 1} of ${plan.starts.length}` : 'Burst';
+        if (inBurst) {
+          status.textContent = plan.cut ? `${burstLabel} (first ${VHF_MAX_PLAY_MS / 1000} s only)` : burstLabel;
+        } else if (index + 1 < plan.starts.length) {
+          status.textContent = `Next burst in ${((plan.starts[index + 1] - elapsed) / 1000).toFixed(1)} s`;
+        } else {
+          status.textContent = pattern.periodMs === null
+            ? 'Interval is 0: no bursts follow.'
+            : `Next burst in ${engine.formatDurationWords(Math.round(pattern.periodMs / 1000))}`;
+        }
+        player.frame = requestAnimationFrame(tick);
+      };
+      player.frame = requestAnimationFrame(tick);
+    }
+
+    play.addEventListener('click', () => (player ? stop() : start()));
+
+    state.updaters.push(() => {
+      const next = engine.vhfBeaconPattern(host.getValue);
+      const nextSignature = JSON.stringify([next.count, next.pulseMs, next.gapMs, next.periodMs, next.nightPeriodMs, next.enabled]);
+      summary.textContent = engine.describeVhfBeacon(next);
+      if (nextSignature === signature) return;
+      stop(); // an edit changes what is heard; start again from the new pattern
+      pattern = next;
+      signature = nextSignature;
+      drawTrack();
+      setIdleStatus();
+    });
+    state.searchable.push({ row, text: `${field.label || ''} beacon sound play pulses ${field.help || ''}`.toLowerCase() });
+    return row;
+  }
+
   function renderField(field, panel, host, inherited, state, inheritedReason) {
     if (field.control === 'status') return renderStatusField(field, host, state);
+    if (field.control === 'vhf-preview') return renderVhfPreview(field, host, state);
     let keys = engine.fieldKeys(field);
     if (field.control === 'matrix') {
       field.__columns = (field.columns || []).filter(column => host.getSetting(column.key));
@@ -866,27 +1123,7 @@
     if (field.control === 'byte') row.dataset.byte = String(field.byte);
     row.appendChild(control.node);
     const help = fieldHelp(field, host);
-    if (help) {
-      const helpNode = el('div', 'panel-field-help', help);
-      if (COLLAPSIBLE_HELP) {
-        helpNode.classList.add('panel-field-help-collapsible');
-        helpNode.hidden = true;
-        const info = el('button', 'panel-info-button', 'i');
-        info.type = 'button';
-        info.title = 'Show explanation';
-        info.setAttribute('aria-label', `Explain ${fieldLabel(field, host)}`);
-        info.setAttribute('aria-expanded', 'false');
-        info.addEventListener('click', () => {
-          const open = helpNode.hidden;
-          helpNode.hidden = !open;
-          info.setAttribute('aria-expanded', String(open));
-          info.classList.toggle('is-open', open);
-          info.title = open ? 'Hide explanation' : 'Show explanation';
-        });
-        head.insertBefore(info, badge);
-      }
-      row.appendChild(helpNode);
-    }
+    attachHelp(row, head, badge, help, fieldLabel(field, host));
     const reason = el('div', 'panel-field-reason', '');
     row.appendChild(reason);
     const warning = el('div', 'panel-field-warning', '');
@@ -1119,6 +1356,7 @@
   }
 
   function mount(container, definitions, host) {
+    stopActiveVhfPlayer();
     container.innerHTML = '';
     const state = { container, host, updaters: [], fieldElements: new Map(), searchable: [], panelCards: [] };
     const panels = Array.isArray(definitions) ? definitions : (definitions && definitions.panels) || [];
@@ -1137,6 +1375,7 @@
   }
 
   function unmount() {
+    stopActiveVhfPlayer();
     if (mounted) mounted.container.innerHTML = '';
     mounted = null;
   }

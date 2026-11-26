@@ -542,3 +542,47 @@ test('data rate numbers translate to the spreading factor of the selected region
     assert.deepEqual(engine.dataRateOptions(3, 4).map(o => o.value), [0, 1, 2, 3, 4], 'capped by the setting max');
     assert.deepEqual(engine.dataRateOptions(99), []);
 });
+
+test('the VHF beacon preview follows the firmware timing of a burst', () => {
+    // lorawan.c (v8.0.3): every pulse is followed by the pause, the last one too; bursts start
+    // every interval seconds; an interval under 1 s sends nothing.
+    const values = {
+        vhf_enabled: 'true', vhf_num_of_packets_per_burst: '3', vhf_single_pulse_duration_ms: '18',
+        vhf_time_between_packets_ms: '250', vhf_interval1: '2', vhf_multiple_intervals: 'false', vhf_interval2: '60',
+    };
+    const get = key => values[key];
+    const pattern = engine.vhfBeaconPattern(get);
+    assert.deepEqual(pattern.pulses, [{ start: 0, duration: 18 }, { start: 268, duration: 18 }, { start: 536, duration: 18 }]);
+    assert.equal(pattern.audibleMs, 554);
+    assert.equal(pattern.busyMs, 804);
+    assert.equal(pattern.periodMs, 2000);
+    assert.equal(pattern.nightPeriodMs, null, 'no night interval without the day and night schedule');
+    assert.equal(engine.describeVhfBeacon(pattern), '3 pulses of 18 ms, 250 ms apart (554 ms); every 2 seconds.');
+
+    values.vhf_multiple_intervals = 'true';
+    values.vhf_interval2 = '0';
+    assert.equal(engine.describeVhfBeacon(engine.vhfBeaconPattern(get)), '3 pulses of 18 ms, 250 ms apart (554 ms); day window every 2 seconds, night none.');
+
+    // A burst longer than the interval delays the next one (one burst queued at a time).
+    values.vhf_multiple_intervals = 'false';
+    values.vhf_num_of_packets_per_burst = '10';
+    values.vhf_time_between_packets_ms = '500';
+    const long = engine.vhfBeaconPattern(get);
+    assert.equal(long.busyMs, 5180);
+    assert.equal(long.periodMs, 5180);
+    assert.ok(long.burstOutlastsInterval);
+    assert.match(engine.describeVhfBeacon(long), /next burst starts when this one ends/);
+
+    // Defaults for unusable entries; a single pulse needs no spacing; interval 0 sends nothing.
+    const fallback = engine.vhfBeaconPattern(key => ({ vhf_interval1: '0', vhf_num_of_packets_per_burst: '1', vhf_single_pulse_duration_ms: 'x' }[key]));
+    assert.equal(fallback.pulseMs, 18);
+    assert.equal(fallback.gapMs, 250);
+    assert.equal(fallback.periodMs, null);
+    assert.equal(fallback.enabled, false);
+    assert.equal(engine.describeVhfBeacon(fallback), '1 pulse of 18 ms; no bursts (interval 0).');
+
+    const panel = definitions.panels.find(item => item.id === 'vhf');
+    const preview = panel.fields.findIndex(field => field.control === 'vhf-preview');
+    const transmitter = panel.fields.findIndex(field => field.group === 'Transmitter');
+    assert.ok(preview >= 0 && preview < transmitter, 'the preview sits above the Transmitter group');
+});

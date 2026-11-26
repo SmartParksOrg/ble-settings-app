@@ -4699,6 +4699,92 @@ body.has-pending-changes {
     color: rgba(31, 42, 35, 0.75);
 }
 
+/* VHF beacon preview (panel-renderer.js renderVhfPreview): one burst as a Morse-like strip,
+   a playhead and a lamp that flash with the sound. */
+.panel-field-vhf-preview {
+    grid-column: 1 / -1;
+}
+
+.panel-vhf {
+    display: grid;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: rgba(31, 42, 35, 0.05);
+}
+
+.panel-vhf-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 32px;
+}
+
+.panel-vhf-play {
+    min-width: 72px;
+}
+
+.panel-vhf-lamp {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: rgba(31, 42, 35, 0.18);
+    transition: background-color 40ms linear, box-shadow 40ms linear;
+}
+
+.panel-vhf-lamp.is-on {
+    background: #f59e0b;
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.3);
+}
+
+.panel-vhf-status {
+    font-size: 12px;
+    color: rgba(31, 42, 35, 0.75);
+}
+
+.panel-vhf-track {
+    position: relative;
+    height: 22px;
+    border-radius: var(--radius-pill);
+    background: rgba(31, 42, 35, 0.1);
+    overflow: hidden;
+}
+
+.panel-vhf-pulse {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    min-width: 2px;
+    border-radius: 2px;
+    background: var(--sp-forest);
+}
+
+.panel-vhf-pulse.is-lit {
+    background: #f59e0b;
+}
+
+.panel-vhf-playhead {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--sp-ink);
+}
+
+.panel-vhf-axis {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: rgba(31, 42, 35, 0.6);
+}
+
+.panel-vhf-summary {
+    font-size: 13px;
+    color: var(--sp-ink);
+}
+
 @media (max-width: 600px) {
     .panel-fields {
         grid-template-columns: 1fr;

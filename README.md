@@ -509,6 +509,23 @@ settings blocks are hidden because the panels edit those settings now.
   not define are left out, a device value outside the table is shown as "not defined for this
   region", and US 915 and AU 915 DR8 to DR13 are marked downlink only. The Network summary and
   the helper under the raw number in the All settings list use the same translation.
+- The VHF beacon panel has a "Beacon sound" preview (2026-11-26) above its Transmitter group,
+  on the main page and in the composer: one burst drawn as a Morse-like strip (each pulse to
+  scale, the axis ends where the firmware's last pause ends), a sentence such as "3 pulses of
+  18 ms, 250 ms apart (554 ms); every 2 seconds.", and a Play button that plays the burst with
+  a moving playhead and a lamp that flashes with each pulse. The timing follows the firmware
+  (`LORAWAN_EVENT_VHF_BURST` in `lorawan.c`, `vhf.c`, v8.0.3): a burst is
+  `vhf_num_of_packets_per_burst` continuous-wave pulses of `vhf_single_pulse_duration_ms`, each
+  followed by `vhf_time_between_packets_ms` of silence (the last one too), and bursts start
+  every `vhf_interval1` (or `vhf_interval2` at night) seconds; an interval under 1 s sends
+  nothing, and since only one burst is queued at a time, a burst longer than the interval
+  delays the next. The sound is what a tracking receiver gives: a tone while the carrier is on,
+  over faint hiss. The pitch depends on the receiver's tuning, so a fixed 1 kHz tone stands in.
+  Play repeats bursts at the real interval when it is 10 s or less (two to five bursts),
+  otherwise it plays one burst and names the wait for the next; playback stops at 30 s, on
+  Stop, on an edit of the pattern, when the panel folds and when the page is hidden. The model
+  is `vhfBeaconPattern` / `describeVhfBeacon` in `panels/panel-engine.js` (Node test), the
+  control `vhf-preview` in `panels/panel-renderer.js` (harness scenario `vhfPreview`).
 - The guided panels open one at a time: opening a panel folds the one that was open.
 - The "All settings" card starts with the search row, then an "Import / export" group (open by
   default) with the icon-labelled Import and Export buttons and the credential checkboxes,

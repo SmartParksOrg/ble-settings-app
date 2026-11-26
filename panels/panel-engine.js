@@ -422,6 +422,77 @@
     return has(cfg.enabledKey) ? `${subject} is on but its interval is 0, so nothing is sent.` : `${subject} is off.`;
   }
 
+  // The VHF beacon's timing as the firmware runs it (v8.0.3 lorawan.c, LORAWAN_EVENT_VHF_BURST,
+  // and vhf.c): a burst is `vhf_num_of_packets_per_burst` continuous-wave pulses of
+  // `vhf_single_pulse_duration_ms`, and after every pulse, the last one included, the radio is
+  // quiet for `vhf_time_between_packets_ms`. Bursts start every `vhf_interval1` seconds (or
+  // `vhf_interval2` in the night window); an interval under 1 s sends nothing. Only one burst is
+  // queued at a time, so a burst that outlasts the interval pushes the next one back.
+  // Values that are missing or not numbers fall back to the firmware defaults.
+  const VHF_DEFAULTS = { count: 1, pulseMs: 18, gapMs: 250 };
+
+  function vhfBeaconPattern(getValue) {
+    const read = (key, fallback, min, max) => {
+      const raw = getValue(key);
+      if (raw === null || raw === undefined || String(raw).trim() === '') return fallback;
+      const value = Math.round(toNumber(raw));
+      if (!Number.isFinite(value)) return fallback;
+      return Math.min(max, Math.max(min, value));
+    };
+    const count = read('vhf_num_of_packets_per_burst', VHF_DEFAULTS.count, 1, 255);
+    const pulseMs = read('vhf_single_pulse_duration_ms', VHF_DEFAULTS.pulseMs, 1, 10000);
+    const gapMs = read('vhf_time_between_packets_ms', VHF_DEFAULTS.gapMs, 0, 10000);
+    const pulses = [];
+    for (let i = 0; i < count; i += 1) pulses.push({ start: i * (pulseMs + gapMs), duration: pulseMs });
+    const audibleMs = count * pulseMs + (count - 1) * gapMs; // first pulse start to last pulse end
+    const busyMs = count * (pulseMs + gapMs); // the firmware also waits after the last pulse
+    const periodFor = seconds => {
+      const value = toNumber(seconds);
+      if (!Number.isFinite(value) || value < 1) return null;
+      return Math.max(value * 1000, busyMs);
+    };
+    const multiple = toBool(getValue('vhf_multiple_intervals'));
+    const outlasts = seconds => {
+      const value = toNumber(seconds);
+      return Number.isFinite(value) && value >= 1 && value * 1000 < busyMs;
+    };
+    return {
+      burstOutlastsInterval: outlasts(getValue('vhf_interval1')) || (multiple && outlasts(getValue('vhf_interval2'))),
+      count,
+      pulseMs,
+      gapMs,
+      pulses,
+      audibleMs,
+      busyMs,
+      enabled: toBool(getValue('vhf_enabled')),
+      multiple,
+      periodMs: periodFor(getValue('vhf_interval1')),
+      nightPeriodMs: multiple ? periodFor(getValue('vhf_interval2')) : null,
+    };
+  }
+
+  function formatMilliseconds(ms) {
+    if (ms < 1000) return `${Math.round(ms)} ms`;
+    const seconds = ms / 1000;
+    if (seconds < 60) return `${Number(seconds.toFixed(seconds < 10 ? 2 : 1))} s`;
+    return formatDurationWords(seconds);
+  }
+
+  // "3 pulses of 18 ms, 250 ms apart (0.54 s), every 2 seconds."
+  function describeVhfBeacon(pattern) {
+    const p = pattern;
+    const pulses = p.count === 1
+      ? `1 pulse of ${formatMilliseconds(p.pulseMs)}`
+      : `${p.count} pulses of ${formatMilliseconds(p.pulseMs)}, ${formatMilliseconds(p.gapMs)} apart (${formatMilliseconds(p.audibleMs)})`;
+    const every = ms => (ms === null ? 'none' : `every ${formatDurationWords(Math.round(ms / 1000))}`);
+    const when = p.multiple
+      ? `day window ${every(p.periodMs)}, night ${every(p.nightPeriodMs)}`
+      : (p.periodMs === null ? 'no bursts (interval 0)' : every(p.periodMs));
+    const late = p.burstOutlastsInterval
+      ? ' The burst lasts longer than the interval, so the next burst starts when this one ends.' : '';
+    return `${pulses}; ${when}.${late}`;
+  }
+
   // One or two sentences about how a fix attempt runs, from the fix-quality settings.
   function describeFixQuality(getValue, fmt = {}) {
     const has = key => getValue(key) !== null && getValue(key) !== undefined;
@@ -630,6 +701,9 @@
     daySegments,
     describePositioning,
     describeSchedule,
+    vhfBeaconPattern,
+    describeVhfBeacon,
+    formatMilliseconds,
     describeFixQuality,
     describeNetwork,
     describeDataRate,

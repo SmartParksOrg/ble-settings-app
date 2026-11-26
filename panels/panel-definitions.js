@@ -25,6 +25,8 @@
 //   { control: 'matrix', columns: [{ key, label, summaryLabel }] }  (rows are the schema's message ports)
 //   { control: 'status', status: <id>, label }   (read-only line from host.getStatus(id), e.g. what the
 //     device reports about its hardware; hidden while the host returns null, and in the composer)
+//   { control: 'vhf-preview', label, help }   (no key: draws one VHF burst from the effective
+//     values and plays it with sound; shown on the main page and in the composer alike)
 //   Panel: { id, title, icon, description, summary, fields }   (every panel renders folded)
 //   summary is an id ('positioning', 'data', 'network', 'device') or { type: 'schedule', ...keys }
 //   zeroMeansOff fields may carry onAlso: [{ key, value, when }] applied when switched on.
@@ -465,6 +467,8 @@
         help: 'Time between bursts from the night start hour until the day start hour.' },
       { key: 'vhf_interval2_start', label: 'Night window starts', control: 'utc-hour', enabledWhen: vhfDayNight, reason: vhfDayNightReason, dependsOn: vhfOn,
         help: 'UTC hour when the night interval starts.' },
+      { control: 'vhf-preview', label: 'Beacon sound',
+        help: 'One burst as the collar sends it: pulse length, spacing and count from the Transmitter settings below. Play repeats bursts at the real interval when it is 10 s or less. The pitch depends on how the receiver is tuned, so a 1 kHz tone stands in for it. Other work on the collar (GPS fixes, LoRaWAN sends) can delay a burst by seconds to minutes.' },
       {
         group: 'Transmitter',
         advanced: true,
