@@ -1244,38 +1244,355 @@
     });
   }
 
+  // ---- GPS day timeline and hot/cold fixes (Positioning panel) --------------------------
+  // Two folds under the Positioning summary, both closed until asked for. "Show the day" draws
+  // 24 hours in local time (day and night windows, one mark per fix as wide as the receiver is
+  // on, skipped fixes, resends) and can play the day; "Hot and cold fixes" draws both kinds of
+  // fix to scale with their seconds, lists when the next fix is cold, and plays what happens when
+  // the sky disappears. The numbers come from engine.gpsDayPlan and friends (firmware 8.0.3);
+  // nothing here is a setting control. Charts are drawn at the pixel width of their container so
+  // the text stays readable on a phone.
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgEl(tag, attrs, text) {
+    const node = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs || {}).forEach(([key, value]) => node.setAttribute(key, value));
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function makeVizFold(title) {
+    const fold = el('details', 'panel-viz');
+    fold.appendChild(el('summary', 'panel-viz-title', title));
+    const body = el('div', 'panel-viz-body');
+    fold.appendChild(body);
+    return { fold, body };
+  }
+
+  function legendItem(className, text) {
+    const item = el('span', 'panel-viz-legend-item');
+    item.appendChild(el('i', className));
+    item.appendChild(document.createTextNode(text));
+    return item;
+  }
+
+  function renderGpsViews(host, state, body) {
+    if (!host.getSetting('ublox_send_interval')) return;
+    const utcOffset = -new Date().getTimezoneOffset() * 60;
+    const short = engine.formatDurationShort;
+    const pad = n => String(n).padStart(2, '0');
+    const hhmm = seconds => {
+      const s = ((Math.round(seconds) % 86400) + 86400) % 86400;
+      return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}`;
+    };
+    const localHour = utcHour => hhmm(utcHour * 3600 + utcOffset);
+    const zone = (() => { const h = utcOffset / 3600; return h === 0 ? 'UTC' : `UTC${h > 0 ? '+' : ''}${Number.isInteger(h) ? h : h.toFixed(1)}`; })();
+    const widthOf = node => Math.max(280, Math.round(node.clientWidth || 600));
+
+    const count = el('p', 'panel-viz-count', '');
+    body.appendChild(count);
+
+    // -- Show the day
+    const day = makeVizFold('Show the day');
+    day.fold.dataset.viz = 'day';
+    const dayBar = el('div', 'panel-viz-bar');
+    const playButton = el('button', 'secondary panel-viz-play', 'Play 24 hours');
+    playButton.type = 'button';
+    const now = el('span', 'panel-viz-now', '');
+    now.setAttribute('aria-live', 'polite');
+    dayBar.appendChild(playButton);
+    dayBar.appendChild(now);
+    const dayChart = el('div', 'panel-viz-chart');
+    const dayLegend = el('div', 'panel-viz-legend');
+    day.body.appendChild(dayBar);
+    day.body.appendChild(dayChart);
+    day.body.appendChild(dayLegend);
+    body.appendChild(day.fold);
+
+    // -- Hot and cold fixes
+    const fix = makeVizFold('Hot and cold fixes');
+    fix.fold.dataset.viz = 'fix';
+    const fixChart = el('div', 'panel-viz-chart');
+    const fixLegend = el('div', 'panel-viz-legend');
+    fixLegend.appendChild(legendItem('panel-viz-key-search', 'searching'));
+    fixLegend.appendChild(legendItem('panel-viz-key-stay', 'stays on'));
+    fixLegend.appendChild(legendItem('panel-viz-key-limit', 'time limit'));
+    const when = el('div', 'panel-viz-when');
+    const seqBar = el('div', 'panel-viz-bar');
+    const seqButton = el('button', 'secondary panel-viz-play', 'Play: no sky');
+    seqButton.type = 'button';
+    const seqNote = el('span', 'panel-viz-wait', '');
+    seqBar.appendChild(seqButton);
+    seqBar.appendChild(seqNote);
+    const seqRow = el('div', 'panel-viz-seq');
+    fix.body.appendChild(fixChart);
+    fix.body.appendChild(fixLegend);
+    fix.body.appendChild(when);
+    fix.body.appendChild(seqBar);
+    fix.body.appendChild(seqRow);
+    body.appendChild(fix.fold);
+
+    let S = null, plan = null, signature = '', playT = null, player = null, seqTimer = 0, seqRunning = false;
+
+    function drawDay() {
+      if (!day.fold.open || !plan) { dayChart.innerHTML = ''; return; }
+      const W = widthOf(dayChart), L = 62, R = 8;
+      const rows = { win: 16, gps: 52, re: 86 };
+      const axisY = (S.resend > 0 ? rows.re + 14 : rows.gps + 22);
+      const H = axisY + 20;
+      const x = t => L + (Math.min(86400, Math.max(0, t)) / 86400) * (W - L - R);
+      const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': 'GPS fixes over 24 hours, local time' });
+      const hourStep = W < 480 ? 6 : 3;
+      for (let h = 0; h <= 24; h += hourStep) {
+        svg.appendChild(svgEl('line', { x1: x(h * 3600), x2: x(h * 3600), y1: 4, y2: axisY, class: 'panel-viz-grid' }));
+        if (W < 480 && (h === 0 || h === 24)) continue;
+        svg.appendChild(svgEl('text', { x: x(h * 3600), y: axisY + 14, 'text-anchor': h === 0 ? 'start' : h === 24 ? 'end' : 'middle' }, `${pad(h % 24)}:00`));
+      }
+      svg.appendChild(svgEl('text', { x: 0, y: rows.win + 4 }, 'Schedule'));
+      plan.windows.forEach(win => {
+        svg.appendChild(svgEl('rect', { x: x(win.from), y: rows.win - 9, width: x(win.to) - x(win.from), height: 18, class: S.multi && win.type === 2 ? 'panel-viz-night' : 'panel-viz-day' }));
+      });
+      [1, 2].forEach(type => {
+        const widest = plan.windows.filter(win => win.type === type).sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
+        if (!widest) return;
+        const interval = engine.gpsInterval(S, type);
+        const name = S.multi ? (type === 1 ? 'Day' : 'Night') : '';
+        const full = `${name ? name + ': ' : ''}${interval ? 'every ' + short(interval) : 'no fixes'}`;
+        const room = x(widest.to) - x(widest.from) - 8;
+        const text = full.length * 6.6 <= room ? full : name.length * 7 <= room ? name : '';
+        if (text) svg.appendChild(svgEl('text', { x: x(widest.from) + 5, y: rows.win + 4, class: 'panel-viz-strong' }, text));
+      });
+      svg.appendChild(svgEl('text', { x: 0, y: rows.gps + 4 }, 'GPS'));
+      svg.appendChild(svgEl('rect', { x: x(0), y: rows.gps - 14, width: x(86400) - x(0), height: 28, rx: 4, class: S.active ? 'panel-viz-track-on' : 'panel-viz-track' }));
+      plan.fixes.forEach(f => {
+        const rect = svgEl('rect', { x: x(f.start), y: rows.gps - 12, width: Math.max(2, x(f.end) - x(f.start)), height: 24, rx: 1, class: `panel-viz-fix-${f.kind}` });
+        rect.appendChild(svgEl('title', {}, `${hhmm(f.start)} ${f.kind === 'cold' ? 'cold fix' : f.kind === 'hot' ? 'hot fix' : 'position read'}, GPS on ${short(f.end - f.start)}`));
+        svg.appendChild(rect);
+      });
+      plan.skips.forEach(t => svg.appendChild(svgEl('circle', { cx: x(t), cy: rows.gps, r: 3.2, class: 'panel-viz-skip' })));
+      if (S.windowMode) svg.appendChild(svgEl('text', { x: x(0) + 8, y: rows.gps + 4, class: 'panel-viz-strong' }, 'Fixes only when the collar moves'));
+      if (S.resend > 0) {
+        svg.appendChild(svgEl('text', { x: 0, y: rows.re + 4 }, 'Resend'));
+        plan.resends.forEach(t => svg.appendChild(svgEl('rect', { x: x(t) - 3, y: rows.re - 3, width: 6, height: 6, transform: `rotate(45 ${x(t)} ${rows.re})`, class: 'panel-viz-resend' })));
+      }
+      if (playT !== null) {
+        const px = x(playT);
+        svg.appendChild(svgEl('rect', { x: px, y: 2, width: Math.max(0, x(86400) - px), height: axisY - 2, class: 'panel-viz-veil' }));
+        svg.appendChild(svgEl('line', { x1: px, x2: px, y1: 0, y2: axisY + 2, class: 'panel-viz-playhead' }));
+      }
+      dayChart.innerHTML = '';
+      dayChart.appendChild(svg);
+      dayLegend.innerHTML = '';
+      if (S.active) dayLegend.appendChild(legendItem('panel-viz-key-read', 'position read'));
+      else if (!S.windowMode) {
+        dayLegend.appendChild(legendItem('panel-viz-key-cold', 'cold fix'));
+        dayLegend.appendChild(legendItem('panel-viz-key-hot', 'hot fix'));
+      }
+      if (plan.skips.length) dayLegend.appendChild(legendItem('panel-viz-key-skip', 'skipped if still'));
+      if (S.resend > 0) dayLegend.appendChild(legendItem('panel-viz-key-resend', 'resend'));
+      dayLegend.appendChild(el('span', 'panel-viz-legend-item', `local time (${zone})`));
+    }
+
+    function drawFix() {
+      if (!fix.fold.open || !S || S.active) return;
+      const W = widthOf(fixChart), narrow = W < 480;
+      const X0 = narrow ? 1 : 62, X1 = narrow ? W - 2 : W - 72;
+      const rowsY = narrow ? [30, 78] : [26, 66], axisY = narrow ? 96 : 90, H = axisY + 22;
+      const hot = engine.gpsFixTimes(S, 'hot'), cold = engine.gpsFixTimes(S, 'cold');
+      const max = Math.max(hot.most, cold.most);
+      const sx = seconds => X0 + (seconds / max) * (X1 - X0);
+      const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': 'A hot fix and a cold fix to scale' });
+      const step = [5, 10, 30, 60, 120, 300].find(candidate => max / candidate <= (W < 480 ? 5 : 8)) || 600;
+      for (let s = 0; s <= max; s += step) {
+        svg.appendChild(svgEl('line', { x1: sx(s), x2: sx(s), y1: narrow ? 16 : 4, y2: axisY, class: 'panel-viz-grid' }));
+        svg.appendChild(svgEl('text', { x: sx(s), y: axisY + 16, 'text-anchor': narrow && s === 0 ? 'start' : 'middle' }, `${s} s`));
+      }
+      [['Hot fix', 'hot', hot, rowsY[0]], ['Cold fix', 'cold', cold, rowsY[1]]].forEach(([label, kind, t, y]) => {
+        const labelY = narrow ? y - 17 : y + 4;
+        svg.appendChild(svgEl('text', { x: 0, y: labelY, class: 'panel-viz-strong' }, label));
+        svg.appendChild(svgEl('rect', { x: sx(t.warm), y: y - 11, width: Math.max(1, sx(t.limit) - sx(t.warm)), height: 22, rx: 3, class: 'panel-viz-limit' }));
+        svg.appendChild(svgEl('rect', { x: sx(0), y: y - 11, width: Math.max(1.5, sx(t.warm) - sx(0)), height: 22, class: 'panel-viz-warm' }));
+        svg.appendChild(svgEl('rect', { x: sx(t.warm), y: y - 11, width: Math.max(2, sx(t.found) - sx(t.warm)), height: 22, class: 'panel-viz-search' }));
+        if (t.on > t.found) svg.appendChild(svgEl('rect', { x: sx(t.found), y: y - 11, width: Math.max(2, sx(t.on) - sx(t.found)), height: 22, class: 'panel-viz-stay' }));
+        if (kind === 'cold' && S.leaveOn > 0) svg.appendChild(svgEl('rect', { x: sx(t.limit), y: y - 11, width: sx(t.most) - sx(t.limit), height: 22, rx: 3, class: 'panel-viz-stay-limit' }));
+        // Seconds inside each part: centred where the part is wide enough, otherwise just after it.
+        const parts = [[t.warm, t.found, `${Math.round(t.found - t.warm)} s`]];
+        if (t.on > t.found) parts.push([t.found, t.on, `${Math.round(t.on - t.found)} s`]);
+        const after = [];
+        parts.forEach(([from, to, text]) => {
+          const w = sx(to) - sx(from);
+          if (w >= 34) svg.appendChild(svgEl('text', { x: sx(from) + w / 2, y: y + 4, 'text-anchor': 'middle', class: 'panel-viz-inside' }, text));
+          else after.push(text);
+        });
+        let labelEnd = sx(t.on);
+        if (after.length) {
+          const text = after.join(' + ');
+          svg.appendChild(svgEl('text', { x: sx(t.on) + 6, y: y + 4, class: 'panel-viz-strong' }, text));
+          labelEnd += 6 + text.length * 6.6;
+        }
+        if (sx(t.limit) - labelEnd > 80) svg.appendChild(svgEl('text', { x: sx(t.limit) - 6, y: y + 4, 'text-anchor': 'end' }, `limit ${Math.round(t.limit)} s`));
+        svg.appendChild(svgEl('text', { x: W, y: labelY, 'text-anchor': 'end', class: 'panel-viz-strong' }, `on ${short(t.on)}`));
+      });
+      fixChart.innerHTML = '';
+      fixChart.appendChild(svg);
+    }
+
+    function drawWhen() {
+      when.innerHTML = '';
+      when.appendChild(el('b', null, 'Cold after'));
+      engine.gpsColdReasons(S).forEach(reason => {
+        const text = reason.id === 'restart' ? 'restart'
+          : reason.id === 'window' ? `${localHour(reason.start1)} and ${localHour(reason.start2)}`
+          : reason.id === 'hot-failed' ? `${reason.count} failed hot fix${reason.count === 1 ? '' : 'es'}`
+          : reason.id === 'every' ? `every ${short(reason.hours * 3600)}`
+          : 'manual fix';
+        when.appendChild(el('span', 'panel-viz-tag', text));
+      });
+    }
+
+    function drawSequence(upto) {
+      const sequence = engine.gpsNoSkySequence(S);
+      seqBar.classList.toggle('hidden', !sequence);
+      seqRow.classList.toggle('hidden', !sequence);
+      seqRow.innerHTML = '';
+      if (!sequence) return;
+      seqNote.textContent = `one try per interval (${short(sequence.interval)})`;
+      sequence.steps.slice(0, upto === undefined ? sequence.steps.length : upto).forEach((step, index) => {
+        // The wait is written only where it differs from the interval (backoff); the arrow
+        // before the fix that succeeds says the sky is back.
+        if (index) seqRow.appendChild(el('span', 'panel-viz-wait', `${step.wait !== sequence.interval ? short(step.wait) + ' ' : ''}→${step.skyBack ? ' sky back' : ''}`));
+        const chip = el('span', `panel-viz-chip panel-viz-chip-${step.kind}${step.ok ? ' is-ok' : ' is-fail'}`);
+        chip.appendChild(el('b', null, `${step.ok ? '✓' : '✗'} ${step.kind === 'hot' ? 'Hot' : 'Cold'}`));
+        chip.appendChild(document.createTextNode(` ${short(step.seconds)}`));
+        seqRow.appendChild(chip);
+      });
+    }
+
+    function stopSequence() {
+      if (!seqRunning) return;
+      seqRunning = false;
+      clearTimeout(seqTimer);
+      seqButton.textContent = 'Play: no sky';
+      drawSequence();
+    }
+
+    function playSequence() {
+      if (seqRunning) { stopSequence(); return; }
+      const sequence = engine.gpsNoSkySequence(S);
+      if (!sequence) return;
+      seqRunning = true;
+      seqButton.textContent = 'Stop';
+      let shown = 0;
+      const next = () => {
+        if (!seqRunning) return;
+        if (!fix.fold.isConnected || fix.fold.closest('details:not([open]), .hidden')) { stopSequence(); return; }
+        shown += 1;
+        drawSequence(shown);
+        if (shown >= sequence.steps.length) { seqRunning = false; seqButton.textContent = 'Play: no sky'; return; }
+        seqTimer = setTimeout(next, 900);
+      };
+      next();
+    }
+
+    function stateAt(t) {
+      const f = plan.fixes.find(a => a.start <= t && a.end >= t);
+      if (f) {
+        if (f.kind === 'read') return [f, 'reading a position'];
+        const times = engine.gpsFixTimes(S, f.kind);
+        if (t < f.start + times.warm) return [f, `GPS switching on (${f.kind} fix)`];
+        if (t < f.start + times.found) return [f, `searching (${f.kind} fix)`];
+        return [f, f.kind === 'cold' ? 'position found, GPS stays on' : 'position found'];
+      }
+      const next = plan.fixes.find(a => a.start > t);
+      return [null, `${S.active ? 'GPS on' : 'GPS off'}${next ? `, next fix ${hhmm(next.start)}` : ''}`];
+    }
+
+    function stopDay() {
+      if (!player) return;
+      cancelAnimationFrame(player.frame);
+      player = null;
+      if (activeVhfPlayer && activeVhfPlayer.owner === day.fold) activeVhfPlayer = null;
+      playT = null;
+      playButton.textContent = 'Play 24 hours';
+      now.textContent = '';
+      drawDay();
+    }
+
+    // The day passes in 20 s. The first cold and the first hot fix play in slow motion (2 s
+    // each) so the steps of a fix can be read; every other fix passes at full speed.
+    function playDay() {
+      if (player) { stopDay(); return; }
+      stopActiveVhfPlayer();
+      const featured = new Set([plan.fixes.find(f => f.kind !== 'hot'), plan.fixes.find(f => f.kind === 'hot')].filter(Boolean));
+      const fast = 86400 / 20000; // simulated seconds per millisecond
+      let last = performance.now();
+      playT = 0;
+      player = { frame: 0 };
+      activeVhfPlayer = { owner: day.fold, stop: stopDay };
+      playButton.textContent = 'Stop';
+      const tick = time => {
+        if (!player) return;
+        if (!day.fold.isConnected || !day.fold.open || day.fold.closest('details:not([open]), .hidden')) { stopDay(); return; }
+        const dt = Math.min(50, time - last);
+        last = time;
+        const [current] = stateAt(playT);
+        playT = Math.min(86400, playT + dt * (current && featured.has(current) ? (current.end - current.start) / 2000 : fast));
+        drawDay();
+        now.textContent = `${hhmm(playT)}  ${stateAt(playT)[1]}`;
+        if (playT >= 86400) { stopDay(); return; }
+        player.frame = requestAnimationFrame(tick);
+      };
+      player.frame = requestAnimationFrame(tick);
+    }
+
+    playButton.addEventListener('click', playDay);
+    seqButton.addEventListener('click', playSequence);
+    day.fold.addEventListener('toggle', () => { if (day.fold.open) drawDay(); else stopDay(); });
+    fix.fold.addEventListener('toggle', () => { if (fix.fold.open) drawFix(); else stopSequence(); });
+    if (typeof ResizeObserver !== 'undefined') {
+      let seen = 0;
+      const observer = new ResizeObserver(() => {
+        const width = dayChart.clientWidth + fixChart.clientWidth;
+        if (width === seen) return;
+        seen = width;
+        if (!player) drawDay();
+        drawFix();
+      });
+      observer.observe(dayChart);
+      observer.observe(fixChart);
+    }
+
+    state.updaters.push(() => {
+      const next = engine.gpsSettings(host.getValue);
+      const nextSignature = JSON.stringify(next);
+      if (nextSignature === signature) return;
+      signature = nextSignature;
+      stopDay();
+      stopSequence();
+      S = next;
+      plan = engine.gpsDayPlan(S, utcOffset);
+      const scheduled = engine.gpsScheduled(S) && !S.outdoor;
+      const text = engine.describeGpsDay(S, plan);
+      count.textContent = text;
+      count.classList.toggle('hidden', !text);
+      day.fold.classList.toggle('hidden', !scheduled);
+      // Hot and cold fixes do not exist with active tracking: the receiver never switches off.
+      fix.fold.classList.toggle('hidden', S.active || !host.getSetting('hot_fix_timeout') || !host.getSetting('cold_fix_timeout'));
+      drawWhen();
+      drawSequence();
+      drawDay();
+      drawFix();
+    });
+  }
+
   function renderPositioningExtras(panel, host, state, body) {
     const summary = el('p', 'panel-summary', '');
-    const bar = el('div', 'panel-daybar hidden');
-    const track = el('div', 'panel-daybar-track');
-    bar.appendChild(track);
-    const labels = el('div', 'panel-daybar-labels');
-    ['00', '06', '12', '18', '24'].forEach(text => labels.appendChild(el('span', null, text)));
-    bar.appendChild(labels);
-    const legend = el('div', 'panel-daybar-legend', '');
-    bar.appendChild(legend);
     body.appendChild(summary);
-    body.appendChild(bar);
     state.updaters.push(() => {
       summary.textContent = engine.describePositioning(host.getValue, {
         localTime: hour => (host.formatLocalTime ? host.formatLocalTime(hour) : null),
       });
-      const multiple = host.getSetting('ublox_multiple_intervals') && engine.toBool(host.getValue('ublox_multiple_intervals'));
-      bar.classList.toggle('hidden', !multiple);
-      if (!multiple) return;
-      track.innerHTML = '';
-      const start1 = host.getValue('ublox_interval1_start');
-      const start2 = host.getValue('ublox_interval2_start');
-      engine.daySegments(start1, start2).forEach(segment => {
-        const seg = el('div', 'panel-daybar-seg');
-        seg.style.left = `${segment.left}%`;
-        seg.style.width = `${segment.width}%`;
-        track.appendChild(seg);
-      });
-      const d1 = engine.formatDurationWords(host.getValue('ublox_send_interval'));
-      const d2 = engine.formatDurationWords(host.getValue('ublox_send_interval_2'));
-      legend.textContent = `Shaded: ${engine.formatUtcHour(start1)} to ${engine.formatUtcHour(start2)} UTC, every ${d1}. Unshaded: every ${d2}.`;
     });
+    renderGpsViews(host, state, body);
   }
 
   function renderPanel(panel, host, state) {

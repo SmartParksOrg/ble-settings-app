@@ -253,6 +253,40 @@ app says "not available" on it while satellite is off):
    modem"; plug it back in and tap the test: "detected".
 5. On a CollarEdge: no modem line in the Status card, the panel says the type has no modem port.
 
+## GPS day timeline and hot/cold fixes (2026-11-26, hardware test and firmware questions pending)
+
+The Positioning panel draws the day and the two kinds of fix from a model of firmware 8.0.3 (see
+README, Guided settings). The model comes from reading gps.c, not from a collar. Questions for
+the firmware team, where the source and app/src/gps_ublox/README.md disagree or the README
+is silent:
+
+- "Fix after repeated movement": gps_send_interval returns false before every scheduled fix when
+  window and count are both above 0. Intended? The README says the mode works alongside the
+  other GPS features. The app now says no scheduled fixes are taken in this mode.
+- Window change: the README example has a fix "at the start" of the night interval; the code
+  only resets the fix state, so the first night fix comes one night interval after the last day
+  fix. Which is meant?
+- Retry exhausted: after the cold retries are used up nothing restarts the fixes but a manual
+  fix, a GPS reset or a restart; the window change is checked after the give-up check. Intended?
+- The retry settings count retries after the first attempt (4 = 5 failed hot fixes). The panel
+  fields are called "Retries" now; confirm the wording.
+- describePositioning still says motion-triggered GPS has no effect while scheduled fixes are
+  off; the source lets the movement-window mode run without an interval. Check and correct.
+
+Verify on SP051307 with the Debug log open (GPS messages on port 2 carry the hot and cold retry
+counts and the time to fix):
+
+1. 5-minute fixed interval, outdoors: the fixes arrive about 5 min plus the fix time apart, the
+   first after a restart is cold (GPS on about 50 s), the following ones hot (a few seconds).
+   Compare the real times to fix with the assumed 35 s and 5 s and adjust GPS_OPEN_SKY if far off.
+2. Day and night schedule: note when the first fix of each window comes and whether it is cold.
+3. Cover the antenna: count the failed hot fixes before the cold retry counter starts (4 retries:
+   5 failures), and note when each attempt gives up (31 s with the satellite check at 3 and 30 s).
+4. With a backoff factor of 15: the gaps between failed cold fixes grow by 1.5 each time and go
+   back to the interval after the first fix.
+5. On a phone: both folds open and close, the charts fit the screen, Play runs and stops when
+   the fold or the panel closes. Same in the composer.
+
 ## VHF beacon sound preview (2026-11-26, listening test pending)
 
 The VHF panel shows one burst as a strip and plays it (see README, Guided settings). Headless

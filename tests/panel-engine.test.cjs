@@ -285,7 +285,7 @@ test('the positioning summary reads as sentences for each mode', () => {
     assert.equal(describe({ enable_motion_trig_gps: 'true' }),
         'Fix every 15 minutes, all day. While the tracker is still, up to 5 scheduled fixes are skipped.');
     assert.equal(describe({ enable_motion_trig_gps: 'true', gps_triggered_interval: '60', gps_motion_triggered_min_num_of_triggers_per_interval: '3' }),
-        'Fix every 15 minutes, all day. An extra fix is taken after 3 movements within 1 minute.');
+        'Fix every 15 minutes, all day. A fix is taken after 3 movements within 1 minute; scheduled fixes are not taken in this mode.');
     assert.equal(describe({ outdoor_detection_enabled: 'true', ublox_active_tracking: 'true', gps_resend_interval: '600' }),
         'Fix every 15 minutes, all day. Fixes are only attempted when the tracker is probably outdoors. The receiver stays on between fixes and reports heading and speed. The last position is resent every 10 minutes.');
     const partial = engine.describePositioning(key => ({ ublox_send_interval: '300' })[key] ?? null);
@@ -297,10 +297,10 @@ test('the fix-quality summary describes cold, hot, satellite check and accuracy 
         ublox_min_satellites: '3', ublox_min_satellites_timer: '30', horizontal_accuracy: '50' };
     const get = key => values[key] ?? null;
     assert.equal(engine.describeFixQuality(get),
-        'Cold fix: up to 3 minutes 20 seconds per attempt, 200 attempts. Hot fix: up to 1 minute 5 seconds per attempt, 4 attempts. An attempt is abandoned after 30 seconds if fewer than 3 satellites are visible. Accuracy target 50 m.');
+        'Cold fix: up to 3 minutes 20 seconds per attempt, 200 retries. Hot fix: up to 1 minute 5 seconds per attempt, 4 retries. An attempt is abandoned after 30 seconds if fewer than 3 satellites are visible. Accuracy target 50 m.');
     values.ublox_min_satellites = '0';
     assert.match(engine.describeFixQuality(get), /not abandoned early/);
-    assert.equal(engine.describeFixQuality(key => ({ hot_fix_retry: '1' })[key] ?? null), 'Hot fix: 1 attempt.');
+    assert.equal(engine.describeFixQuality(key => ({ hot_fix_retry: '1' })[key] ?? null), 'Hot fix: 1 retry.');
 });
 
 test('port bitmask helpers match the firmware bit layout (bit = port - 1)', () => {
@@ -585,4 +585,84 @@ test('the VHF beacon preview follows the firmware timing of a burst', () => {
     const preview = panel.fields.findIndex(field => field.control === 'vhf-preview');
     const transmitter = panel.fields.findIndex(field => field.group === 'Transmitter');
     assert.ok(preview >= 0 && preview < transmitter, 'the preview sits above the Transmitter group');
+});
+
+test('the GPS day plan follows the firmware schedule: one attempt per interval, cold at each window', () => {
+    // gps.c v8.0.3: the interval counts from the end of an attempt; a window change resets the
+    // fix state, so the first fix of each window is cold; under 30 s is raised to 30 s.
+    const values = {
+        ublox_send_interval: '900', ublox_multiple_intervals: 'true', ublox_interval1_start: '5', ublox_interval2_start: '17',
+        ublox_send_interval_2: '3600', ublox_active_tracking: 'false', gps_resend_interval: '0', enable_motion_trig_gps: 'false',
+        gps_triggered_interval: '0', gps_motion_triggered_min_num_of_triggers_per_interval: '0', gps_skipped_triggered_interval: '5',
+        cold_fix_timeout: '200', hot_fix_timeout: '65', ublox_leave_on: '15', ublox_min_fix_time: '5', ublox_cold_fix_hour_interval: '0',
+        hot_fix_retry: '4', cold_fix_retry: '200', gps_backoff_factor: '10', ublox_min_satellites: '3', ublox_min_satellites_timer: '30',
+    };
+    const settings = (overrides = {}) => engine.gpsSettings(key => ({ ...values, ...overrides })[key] ?? null);
+    const S = settings();
+    assert.deepEqual(engine.gpsFixTimes(S, 'hot'), { limit: 65, warm: 1.5, found: 6.5, on: 6.5, most: 65, noSky: 31 });
+    assert.deepEqual(engine.gpsFixTimes(S, 'cold'), { limit: 200, warm: 1.5, found: 36.5, on: 51.5, most: 215, noSky: 31 });
+    assert.equal(engine.gpsFixTimes(settings({ ublox_min_satellites: '0' }), 'hot').noSky, 65, 'no satellite check: a fix without sky runs to its limit');
+    assert.equal(engine.gpsFixTimes(settings({ ublox_min_fix_time: '20' }), 'hot').on, 20, 'a hot fix runs at least the minimum fix time');
+
+    const plan = engine.gpsDayPlan(S, 3600); // UTC+1: day window 06:00 to 18:00 local
+    assert.equal(plan.fixes.length, 59);
+    // The first fix of each window is cold. It comes one interval of the new window after the
+    // last fix of the old one (the window change does not restart the interval timer).
+    const colds = plan.fixes.filter(f => f.kind === 'cold');
+    assert.equal(colds.length, 2);
+    assert.equal(plan.fixes.find(f => f.start >= 6 * 3600), colds[0], 'the first fix of the day window is cold');
+    assert.ok(colds[0].start < 6.25 * 3600 + 60, 'at most one day interval into the window');
+    assert.equal(plan.fixes.find(f => f.start >= 18 * 3600), colds[1], 'the first fix of the night window is cold');
+    assert.ok(colds[1].start > 18.5 * 3600 && colds[1].start < 19 * 3600, 'one night interval after the last day fix');
+    assert.deepEqual(plan.windows.map(w => [w.from / 3600, w.to / 3600, w.type]), [[0, 6, 2], [6, 18, 1], [18, 24, 2]]);
+    const day = plan.fixes.filter(f => f.start > 7 * 3600 && f.start < 17 * 3600);
+    assert.equal(Math.round(day[1].start - day[0].end), 901, 'the interval runs from the end of a fix to the next start');
+    assert.equal(engine.describeGpsDay(S, plan), '59 fixes a day, GPS on about 7 min 54 s.');
+
+    const quick = settings({ ublox_send_interval: '10', ublox_multiple_intervals: 'false' });
+    assert.equal(engine.gpsInterval(quick, 1), 30, 'intervals under 30 s are raised to 30 s');
+
+    // Skip mode: a collar that never moves gets one fix per `max skipped` intervals.
+    const skip = settings({ ublox_multiple_intervals: 'false', ublox_send_interval: '3600', enable_motion_trig_gps: 'true' });
+    const skipPlan = engine.gpsDayPlan(skip, 0);
+    assert.ok(skipPlan.skips.length >= 18 && skipPlan.fixes.length >= 4 && skipPlan.fixes.length <= 5, `${skipPlan.fixes.length} fixes, ${skipPlan.skips.length} skips`);
+    assert.match(engine.describeGpsDay(skip, skipPlan), /^\d+ to \d+ fixes a day, depending on movement, GPS on about /);
+
+    // Window mode: gps_send_interval returns before every scheduled fix.
+    const windowMode = settings({ ublox_multiple_intervals: 'false', enable_motion_trig_gps: 'true', gps_triggered_interval: '60', gps_motion_triggered_min_num_of_triggers_per_interval: '5', gps_resend_interval: '3600' });
+    assert.equal(windowMode.windowMode, true);
+    const windowPlan = engine.gpsDayPlan(windowMode, 0);
+    assert.equal(windowPlan.fixes.length, 0);
+    assert.equal(windowPlan.resends.length, 24);
+    assert.equal(engine.describeGpsDay(windowMode, windowPlan), '');
+
+    // Active tracking: the receiver stays on, each interval reads a position.
+    const active = settings({ ublox_active_tracking: 'true' });
+    const activePlan = engine.gpsDayPlan(active, 0);
+    assert.ok(activePlan.fixes.every(f => f.kind === 'read'));
+    assert.equal(activePlan.onSeconds, 86400);
+    assert.equal(engine.describeGpsDay(active, activePlan), 'The GPS stays on all day.');
+    assert.equal(engine.gpsNoSkySequence(active), null);
+
+    // Nothing to draw without a schedule or with outdoor detection deciding the fixes.
+    assert.equal(engine.gpsScheduled(settings({ ublox_send_interval: '0', ublox_multiple_intervals: 'false' })), false);
+    assert.equal(engine.gpsDayPlan(settings({ outdoor_detection_enabled: 'true' }), 0).fixes.length, 0);
+    assert.equal(engine.gpsSettings(() => null).hotT, 65, 'missing keys fall back to the firmware defaults');
+});
+
+test('hot and cold fixes: the retry settings count retries after the first attempt', () => {
+    const values = { ublox_send_interval: '900', hot_fix_retry: '4', cold_fix_retry: '200', gps_backoff_factor: '15', ublox_multiple_intervals: 'true',
+        ublox_interval1_start: '5', ublox_interval2_start: '17', ublox_send_interval_2: '3600', ublox_cold_fix_hour_interval: '24' };
+    const S = engine.gpsSettings(key => values[key] ?? null);
+    // `hot_retry > hot_fix_retry` in gps_get_fix: 4 retries means 5 failed hot fixes, then cold.
+    const sequence = engine.gpsNoSkySequence(S);
+    assert.equal(sequence.interval, 900);
+    assert.deepEqual(sequence.steps.map(step => `${step.kind}:${step.ok ? 'ok' : 'fail'}`),
+        ['hot:fail', 'hot:fail', 'hot:fail', 'hot:fail', 'hot:fail', 'cold:fail', 'cold:ok', 'hot:ok']);
+    assert.equal(sequence.steps[6].wait, 1350, 'a failed cold fix stretches the next wait by the backoff factor');
+    assert.equal(sequence.steps[7].wait, 900, 'a fix puts the interval back');
+    assert.deepEqual(engine.gpsColdReasons(S), [{ id: 'restart' }, { id: 'window', start1: 5, start2: 17 }, { id: 'hot-failed', count: 5 }, { id: 'every', hours: 24 }, { id: 'manual' }]);
+    assert.equal(engine.formatDurationShort(45), '45 s');
+    assert.equal(engine.formatDurationShort(900), '15 min');
+    assert.equal(engine.formatDurationShort(5400), '1 h 30 min');
 });

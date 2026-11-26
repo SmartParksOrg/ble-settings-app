@@ -509,6 +509,41 @@ settings blocks are hidden because the panels edit those settings now.
   not define are left out, a device value outside the table is shown as "not defined for this
   region", and US 915 and AU 915 DR8 to DR13 are marked downlink only. The Network summary and
   the helper under the raw number in the All settings list use the same translation.
+- The Positioning panel shows the day and the fix itself (2026-11-26), on the main page and in
+  the composer. Under the summary sentence a line counts the day ("59 fixes a day, GPS on about
+  7 min 54 s."), followed by two folds that stay closed until opened; the old shaded 24-hour bar
+  is gone.
+  - **Show the day**: 24 hours in local time with the day and night windows, one mark per fix as
+    wide as the receiver is on (amber = cold, green = hot), open circles for fixes skipped while
+    the collar is still, and diamonds for resends. "Play 24 hours" sweeps the day in 20 s and
+    names what the GPS does; the first cold and the first hot fix pass in slow motion.
+  - **Hot and cold fixes**: both fixes to one scale with their seconds in the bars (search,
+    stays on, time limit), tags for when the next fix is cold (restart, each window start in
+    local time, n failed hot fixes, the cold-fix limit, a manual fix), and "Play: no sky": the hot
+    fixes fail one per interval, the next one is cold, the wait grows with the backoff factor,
+    and with the sky back a cold and then a hot fix succeed. Hidden with active tracking, where
+    the receiver never switches off.
+  - The model is firmware 8.0.3 (`gps_send_interval` and `gps_get_fix` in `gps.c`,
+    `handle_ublox_gps` in `communication.c`), in `panels/panel-engine.js` (`gpsSettings`,
+    `gpsDayPlan`, `gpsFixTimes`, `gpsNoSkySequence`, `gpsColdReasons`; Node tests). What the
+    source says and the firmware README does not, or says differently: the interval counts from
+    the end of an attempt, so fixes drift later by the fix time; one attempt per interval, a
+    failed fix is retried on the next one; `hot_fix_retry` and `cold_fix_retry` count retries
+    after the first attempt (`retry > setting`), so 4 means 5 failed hot fixes before a cold one
+    (the panel fields are called "Retries" now); a window change makes the next fix cold but does
+    not restart the interval timer, so the first night fix comes one night interval after the
+    last day fix (the README says "at the start"); the satellite check repeats every timer + 1 s;
+    leave-on only follows a cold fix and the minimum fix time only applies to a hot one; after
+    the cold retries are used up, fixes stop until "Perform GPS fix now", a GPS reset or a
+    restart, and a window change does not restart them; and with "Fix after repeated movement"
+    (window and count above 0) no scheduled fix is taken at all, where the README says the mode
+    works alongside the schedule. The summary and the option help say so; to-do.md lists these as
+    questions for the firmware team.
+  - The drawing assumes open sky: a cold fix after about 35 s, a hot fix after about 5 s
+    (`GPS_OPEN_SKY`); skips are drawn for a collar that never moves. With outdoor detection on,
+    or without a schedule, there is no day to draw and the fold is hidden. The charts are drawn
+    at the pixel width of their fold and redrawn on resize; on a phone the hot and cold bars
+    take the full width with their labels above. Harness scenario `gpsViews`.
 - The VHF beacon panel has a "Beacon sound" preview (2026-11-26) above its Transmitter group,
   on the main page and in the composer: one burst drawn as a Morse-like strip (each pulse to
   scale, the axis ends where the firmware's last pause ends), a sentence such as "3 pulses of

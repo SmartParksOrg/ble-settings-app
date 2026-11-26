@@ -469,7 +469,7 @@
     "cold_fix_retry": {
       "category": "gps",
       "label": "cold fix retries",
-      "description": "Number of cold fix attempts. After the last unsuccessful attempt the GPS module is turned off.",
+      "description": "Extra cold fix attempts after the first failed one, one per interval. After the last unsuccessful attempt the GPS module is turned off.",
       "display_name": "cold fix retries"
     },
     "cold_fix_timeout": {
@@ -709,7 +709,7 @@
     "hot_fix_retry": {
       "category": "gps",
       "label": "hot fix retries",
-      "description": "Number of hot fix attempts before the fix is given up.",
+      "description": "Extra hot fix attempts after the first failed one, one per interval. After the last unsuccessful one the next fix is cold.",
       "display_name": "hot fix retries"
     },
     "hot_fix_timeout": {

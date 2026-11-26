@@ -131,7 +131,7 @@
               {
                 id: 'window',
                 label: 'Fix after repeated movement',
-                help: 'Take an extra fix when enough movements happen within a time window.',
+                help: 'Take a fix when enough movements happen within a time window. Firmware 8.0.3 takes no scheduled fixes in this mode.',
                 when: { all: [{ key: 'gps_triggered_interval', gt: 0 }, { key: 'gps_motion_triggered_min_num_of_triggers_per_interval', gt: 0 }] },
                 set: { gps_triggered_interval: 60, gps_motion_triggered_min_num_of_triggers_per_interval: 5 },
               },
@@ -170,8 +170,8 @@
             fields: [
               { key: 'cold_fix_timeout', label: 'Attempt duration', control: 'duration', unit: 's',
                 help: 'Duration of a cold fix attempt.' },
-              { key: 'cold_fix_retry', label: 'Attempts',
-                help: 'Number of cold fix attempts. After the last unsuccessful one the GPS module is turned off.' },
+              { key: 'cold_fix_retry', label: 'Retries',
+                help: 'Extra cold fix attempts after the first failed one, one per interval. After the last unsuccessful one the GPS stops until "Perform GPS fix now" or a restart.' },
               { key: 'ublox_cold_fix_hour_interval', label: 'Limit cold fix attempts', control: 'duration', unit: 'h', zeroMeansOff: true, onDefault: 24, offLabel: 'No limit',
                 help: 'How often a cold fix attempt is allowed, in hours.' },
             ],
@@ -181,8 +181,8 @@
             fields: [
               { key: 'hot_fix_timeout', label: 'Attempt duration', control: 'duration', unit: 's',
                 help: 'Duration of a hot fix attempt.' },
-              { key: 'hot_fix_retry', label: 'Attempts',
-                help: 'Number of hot fix attempts before the fix is given up.' },
+              { key: 'hot_fix_retry', label: 'Retries',
+                help: 'Extra hot fix attempts after the first failed one, one per interval. After the last unsuccessful one the next fix is cold (4 retries: 5 failed hot fixes).' },
             ],
           },
           {

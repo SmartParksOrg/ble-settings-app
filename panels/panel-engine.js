@@ -375,7 +375,7 @@
       const windowSeconds = has('gps_triggered_interval') ? num('gps_triggered_interval') : 0;
       const needed = has('gps_motion_triggered_min_num_of_triggers_per_interval') ? num('gps_motion_triggered_min_num_of_triggers_per_interval') : 0;
       if (windowSeconds > 0 && needed > 0) {
-        sentences.push(`An extra fix is taken after ${needed} movement${needed === 1 ? '' : 's'} within ${duration(windowSeconds)}.`);
+        sentences.push(`A fix is taken after ${needed} movement${needed === 1 ? '' : 's'} within ${duration(windowSeconds)}; scheduled fixes are not taken in this mode.`);
       } else {
         const skips = has('gps_skipped_triggered_interval') ? num('gps_skipped_triggered_interval') : 0;
         sentences.push(skips > 0
@@ -502,13 +502,13 @@
     if (has('cold_fix_timeout') || has('cold_fix_retry')) {
       const parts = [];
       if (has('cold_fix_timeout')) parts.push(`up to ${duration(num('cold_fix_timeout'))} per attempt`);
-      if (has('cold_fix_retry')) parts.push(`${num('cold_fix_retry')} attempt${num('cold_fix_retry') === 1 ? '' : 's'}`);
+      if (has('cold_fix_retry')) parts.push(`${num('cold_fix_retry')} retr${num('cold_fix_retry') === 1 ? 'y' : 'ies'}`);
       sentences.push(`Cold fix: ${parts.join(', ')}.`);
     }
     if (has('hot_fix_timeout') || has('hot_fix_retry')) {
       const parts = [];
       if (has('hot_fix_timeout')) parts.push(`up to ${duration(num('hot_fix_timeout'))} per attempt`);
-      if (has('hot_fix_retry')) parts.push(`${num('hot_fix_retry')} attempt${num('hot_fix_retry') === 1 ? '' : 's'}`);
+      if (has('hot_fix_retry')) parts.push(`${num('hot_fix_retry')} retr${num('hot_fix_retry') === 1 ? 'y' : 'ies'}`);
       sentences.push(`Hot fix: ${parts.join(', ')}.`);
     }
     if (has('ublox_min_satellites')) {
@@ -529,6 +529,205 @@
       sentences.push(`Accuracy target ${num('horizontal_accuracy')} m.`);
     }
     return sentences.join(' ');
+  }
+
+  // ---- GPS day timeline and hot/cold fixes ----------------------------------------------
+  // A model of how the firmware schedules and runs GPS fixes (v8.0.3 gps.c: gps_send_interval,
+  // gps_get_fix; communication.c: handle_ublox_gps), used by the Positioning panel's "Show the
+  // day" and "Hot and cold fixes" views. What it follows:
+  // - One attempt per interval. The interval counts from the END of an attempt
+  //   (gps_update_last_fix_time runs after the fix); a non-zero interval under 30 s is 30 s.
+  // - The first attempt after a restart, after a day/night window change (gps_reset_fix_state),
+  //   after more than `hot_fix_retry` failed hot fixes in a row, and every
+  //   `ublox_cold_fix_hour_interval` hours is a cold fix; the others are hot.
+  // - A cold fix searches up to `cold_fix_timeout` and stays on `ublox_leave_on` after the fix;
+  //   a hot fix searches up to `hot_fix_timeout` and runs at least `ublox_min_fix_time`.
+  // - The retry settings count retries AFTER the first attempt (`retry > setting`), so 4 means
+  //   5 failed hot fixes before a cold one.
+  // - The satellite check runs every `ublox_min_satellites_timer` + 1 s and stops the attempt.
+  // - Skip mode: a fix is skipped while nothing moved, at most `gps_skipped_triggered_interval`
+  //   - 1 times in a row. Window mode (window and count both above 0): gps_send_interval returns
+  //   before every scheduled fix, so only movement starts one.
+  // - Active tracking keeps the receiver on; each interval reads a position, no hot/cold logic.
+  // Open-sky search times are assumptions for drawing, not settings.
+  const GPS_OPEN_SKY = { cold: 35, hot: 5, warm: 1.5 }; // seconds; warm = power on + buffer flush
+  const GPS_MIN_INTERVAL = 30;
+  const GPS_MAX_INTERVAL = 172800;
+
+  function gpsSettings(getValue) {
+    const present = key => { const v = getValue(key); return v !== null && v !== undefined && String(v).trim() !== ''; };
+    const num = (key, fallback) => { if (!present(key)) return fallback; const v = toNumber(getValue(key)); return Number.isFinite(v) ? v : fallback; };
+    const bool = key => present(key) && toBool(getValue(key));
+    const hour = (key, fallback) => Math.min(23, Math.max(0, Math.round(num(key, fallback))));
+    const motion = bool('enable_motion_trig_gps');
+    const win = Math.max(0, num('gps_triggered_interval', 0));
+    const need = Math.max(0, num('gps_motion_triggered_min_num_of_triggers_per_interval', 0));
+    return {
+      int1: Math.max(0, num('ublox_send_interval', 0)),
+      int2: Math.max(0, num('ublox_send_interval_2', 0)),
+      multi: bool('ublox_multiple_intervals'),
+      start1: hour('ublox_interval1_start', 11),
+      start2: hour('ublox_interval2_start', 19),
+      active: bool('ublox_active_tracking'),
+      outdoor: bool('outdoor_detection_enabled'),
+      resend: Math.max(0, num('gps_resend_interval', 0)),
+      motion,
+      windowMode: motion && win > 0 && need > 0,
+      win,
+      need,
+      maxSkip: Math.max(0, Math.round(num('gps_skipped_triggered_interval', 5))),
+      coldT: Math.max(1, num('cold_fix_timeout', 200)),
+      hotT: Math.max(1, num('hot_fix_timeout', 65)),
+      leaveOn: Math.max(0, num('ublox_leave_on', 15)),
+      minFix: Math.max(0, num('ublox_min_fix_time', 5)),
+      coldH: Math.max(0, num('ublox_cold_fix_hour_interval', 0)),
+      hotR: Math.max(0, Math.round(num('hot_fix_retry', 4))),
+      coldR: Math.max(0, Math.round(num('cold_fix_retry', 200))),
+      backoff: Math.max(10, num('gps_backoff_factor', 10)),
+      minSats: Math.max(0, Math.round(num('ublox_min_satellites', 3))),
+      satT: Math.max(0, Math.round(num('ublox_min_satellites_timer', 30))),
+    };
+  }
+
+  // gps_check_time_interval_type: 1 = day interval, 2 = night interval, at UTC second t.
+  function gpsIntervalType(S, t) {
+    if (!S.multi) return 1;
+    const h = Math.floor((((t % 86400) + 86400) % 86400) / 3600), a = S.start1, b = S.start2;
+    let type = 1;
+    if (h === b) type = 2;
+    if (h === a) return 1;
+    if ((h < a && h < b) || (h > a && h > b)) return a > b ? 1 : 2;
+    if (h > a && h < b) type = 1;
+    if (h < a && h > b) type = 2;
+    return type;
+  }
+
+  function gpsInterval(S, type) {
+    const v = type === 1 ? S.int1 : S.int2;
+    return v > 0 && v < GPS_MIN_INTERVAL ? GPS_MIN_INTERVAL : v;
+  }
+
+  function gpsScheduled(S) {
+    return S.int1 > 0 || (S.multi && S.int2 > 0);
+  }
+
+  // Seconds the receiver is on for one fix: with open sky, at most, and with no sky at all.
+  function gpsFixTimes(S, kind) {
+    const limit = kind === 'cold' ? S.coldT : S.hotT;
+    const found = Math.min(limit, GPS_OPEN_SKY.warm + GPS_OPEN_SKY[kind]);
+    const on = kind === 'cold' ? found + S.leaveOn : Math.min(limit, Math.max(found, S.minFix));
+    const most = kind === 'cold' ? limit + S.leaveOn : limit;
+    const noSky = S.minSats > 0 ? Math.min(limit, S.satT + 1) : limit;
+    return { limit, warm: GPS_OPEN_SKY.warm, found, on, most, noSky };
+  }
+
+  // One local day (midnight to midnight, seconds) of fixes with every fix succeeding. The run
+  // starts at a restart three days long and the middle day is returned, so it is an ordinary
+  // day. utcOffsetSeconds: local time minus UTC. Skips are drawn for a collar that never moves.
+  function gpsDayPlan(S, utcOffsetSeconds = 0) {
+    const offset = Number.isFinite(utcOffsetSeconds) ? utcOffsetSeconds : 0;
+    const horizon = 3 * 86400;
+    const fixes = [], skips = [], resends = [];
+    const scheduled = gpsScheduled(S) && !S.outdoor;
+    let t = 0, lastTry = 0, first = false, coldDone = false, lastCold = -1e12, skipped = 0;
+    let type = gpsIntervalType(S, 0);
+    let nextResend = S.resend > 0 ? S.resend + 1 : Infinity;
+    while (t < horizon) {
+      if (t >= nextResend) { resends.push(t); nextResend = t + S.resend + 1; }
+      if (!scheduled) { // nothing but resends: jump to the next one
+        if (nextResend === Infinity) break;
+        t = nextResend;
+        continue;
+      }
+      let go = false;
+      const nextType = gpsIntervalType(S, t);
+      if (nextType !== type) { type = nextType; coldDone = false; skipped = 0; }
+      const interval = gpsInterval(S, type);
+      if (interval > 0) {
+        if (!first) go = t > GPS_MIN_INTERVAL;
+        else if (t - lastTry > interval) {
+          if (S.windowMode) go = false;
+          else if (S.motion) {
+            if (skipped + 1 >= S.maxSkip) { skipped = 0; go = true; }
+            else { skipped += 1; skips.push(t); lastTry = t; }
+          } else go = true;
+        }
+      }
+      if (go) {
+        if (!S.active && coldDone && S.coldH > 0 && (t - lastCold) / 3600 >= S.coldH) coldDone = false;
+        const kind = S.active ? 'read' : coldDone ? 'hot' : 'cold';
+        const length = kind === 'read' ? 2 : gpsFixTimes(S, kind).on;
+        if (kind === 'cold') { coldDone = true; lastCold = t; }
+        fixes.push({ start: t, end: t + length, kind });
+        first = true;
+        lastTry = t + length;
+        t = Math.ceil(t + length);
+        continue;
+      }
+      t += 1;
+    }
+    const from = 86400 - offset, to = from + 86400;
+    const shift = value => value - from;
+    const windows = [];
+    for (let m = 0; m < 1440; m += 15) {
+      const windowType = gpsIntervalType(S, from + m * 60);
+      const last = windows[windows.length - 1];
+      if (last && last.type === windowType) last.to = (m + 15) * 60;
+      else windows.push({ from: m * 60, to: (m + 15) * 60, type: windowType });
+    }
+    const dayFixes = fixes.filter(f => f.end > from && f.start < to).map(f => ({ start: shift(f.start), end: shift(f.end), kind: f.kind }));
+    return {
+      fixes: dayFixes,
+      skips: skips.filter(v => v >= from && v < to).map(shift),
+      resends: resends.filter(v => v >= from && v < to).map(shift),
+      windows,
+      onSeconds: S.active ? 86400 : dayFixes.reduce((sum, f) => sum + (f.end - f.start), 0),
+    };
+  }
+
+  // Compact durations for the timeline: "45 s", "15 min", "1 h 30 min".
+  function formatDurationShort(totalSeconds) {
+    const sec = Math.round(toNumber(totalSeconds));
+    if (!Number.isFinite(sec)) return '';
+    if (sec < 60) return `${sec} s`;
+    if (sec < 3600) { const m = Math.floor(sec / 60), s = sec % 60; return s ? `${m} min ${s} s` : `${m} min`; }
+    const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+
+  // "59 fixes a day, GPS on about 7 min 54 s." Empty when the day cannot be drawn.
+  function describeGpsDay(S, plan) {
+    if (!gpsScheduled(S) || S.outdoor || S.windowMode) return '';
+    if (S.active) return 'The GPS stays on all day.';
+    const count = S.motion && S.maxSkip > 1 && plan.skips.length
+      ? `${plan.fixes.length} to ${plan.fixes.length + plan.skips.length} fixes a day, depending on movement`
+      : `${plan.fixes.length} fix${plan.fixes.length === 1 ? '' : 'es'} a day`;
+    return `${count}, GPS on about ${formatDurationShort(plan.onSeconds)}.`;
+  }
+
+  // When the next fix is cold: [{ id, ... }] for the renderer to word (it knows local time).
+  function gpsColdReasons(S) {
+    const reasons = [{ id: 'restart' }];
+    if (S.multi) reasons.push({ id: 'window', start1: S.start1, start2: S.start2 });
+    reasons.push({ id: 'hot-failed', count: S.hotR + 1 });
+    if (S.coldH > 0) reasons.push({ id: 'every', hours: S.coldH });
+    reasons.push({ id: 'manual' });
+    return reasons;
+  }
+
+  // What happens when the sky disappears: hot fixes fail one per interval, then a cold one
+  // fails (backoff stretches the next wait), then the sky is back. null without a schedule.
+  function gpsNoSkySequence(S) {
+    const interval = gpsInterval(S, 1) || (S.multi ? gpsInterval(S, 2) : 0);
+    if (S.active || S.windowMode || S.outdoor || !interval) return null;
+    const hot = gpsFixTimes(S, 'hot'), cold = gpsFixTimes(S, 'cold');
+    const steps = [];
+    for (let i = 0; i <= S.hotR; i += 1) steps.push({ kind: 'hot', ok: false, wait: interval, seconds: hot.noSky });
+    steps.push({ kind: 'cold', ok: false, wait: interval, seconds: cold.noSky });
+    const grown = Math.min(GPS_MAX_INTERVAL, Math.floor(interval * S.backoff / 10));
+    steps.push({ kind: 'cold', ok: true, wait: grown, seconds: cold.on, skyBack: true });
+    steps.push({ kind: 'hot', ok: true, wait: interval, seconds: hot.on });
+    return { interval, steps };
   }
 
   function optionLabel(fmt, key, value) {
@@ -705,6 +904,16 @@
     describeVhfBeacon,
     formatMilliseconds,
     describeFixQuality,
+    gpsSettings,
+    gpsIntervalType,
+    gpsInterval,
+    gpsScheduled,
+    gpsFixTimes,
+    gpsDayPlan,
+    describeGpsDay,
+    gpsColdReasons,
+    gpsNoSkySequence,
+    formatDurationShort,
     describeNetwork,
     describeDataRate,
     dataRateOptions,

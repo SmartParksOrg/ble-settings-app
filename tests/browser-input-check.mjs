@@ -267,6 +267,61 @@ async function vhfPreview(tag) {
   const folded = await read();
   check(`${tag} VHF preview stops when the panel is folded`, folded.button === 'Play' && folded.audio.closed === 1 && !folded.lamp, folded);
 }
+// GPS day timeline and hot/cold fixes (both pages): two folds under the Positioning summary,
+// closed at first; the day draws one mark per fix and plays, the hot/cold fold names its seconds
+// and the retry count, and active tracking takes the hot/cold fold away.
+async function gpsViews(tag) {
+  const fold = name => `#panel-positioning details.panel-viz[data-viz="${name}"]`;
+  await evaluate(`document.getElementById('panel-positioning').open = true`);
+  const read = () => evaluate(`(() => { const day = ${q(fold('day'))}, fix = ${q(fold('fix'))}; const hidden = n => n.classList.contains('hidden');
+    return { count: document.querySelector('#panel-positioning .panel-viz-count').textContent,
+      dayOpen: day.open, fixOpen: fix.open, dayHidden: hidden(day), fixHidden: hidden(fix),
+      hot: day.querySelectorAll('.panel-viz-fix-hot').length, cold: day.querySelectorAll('.panel-viz-fix-cold').length, read: day.querySelectorAll('.panel-viz-fix-read').length,
+      playhead: Boolean(day.querySelector('.panel-viz-playhead')), play: day.querySelector('.panel-viz-play').textContent, now: day.querySelector('.panel-viz-now').textContent,
+      dayWidth: day.querySelector('svg') ? day.querySelector('svg').getBoundingClientRect().width : 0, bodyWidth: day.querySelector('.panel-viz-body').getBoundingClientRect().width,
+      fixText: fix.querySelector('.panel-viz-chart').textContent, tags: Array.from(fix.querySelectorAll('.panel-viz-tag')).map(n => n.textContent),
+      chips: Array.from(fix.querySelectorAll('.panel-viz-chip')).map(n => n.textContent), seqPlay: fix.querySelector('.panel-viz-play').textContent }; })()`);
+  const closed = await read();
+  check(`${tag} GPS views: both folds start closed under a count of the day's fixes`, !closed.dayOpen && !closed.fixOpen && !closed.dayHidden && !closed.fixHidden && /^\d+ fixes a day, GPS on about /.test(closed.count), closed);
+
+  await evaluate(`${q(fold('day'))}.open = true`);
+  await sleep(150);
+  const day = await read();
+  // 5-minute interval, fixed schedule: a few hundred hot fixes; the single cold one is days back.
+  check(`${tag} GPS views: the day draws a mark per fix and fits its fold`, day.hot > 200 && day.dayWidth > 200 && day.dayWidth <= day.bodyWidth + 1, day);
+  await focus(`${fold('day')} .panel-viz-play`);
+  await sleep(400);
+  const playing = await read();
+  check(`${tag} GPS views: Play moves a playhead and says what the GPS does`, playing.play === 'Stop' && playing.playhead && /^\d\d:\d\d  /.test(playing.now), playing);
+  await evaluate(`${q(fold('day'))}.open = false`);
+  await sleep(150);
+  const stopped = await read();
+  check(`${tag} GPS views: closing the fold stops the play`, stopped.play === 'Play 24 hours' && stopped.now === '', stopped);
+
+  await evaluate(`${q(fold('fix'))}.open = true`);
+  await sleep(150);
+  const fix = await read();
+  check(`${tag} GPS views: hot and cold bars carry their seconds, the cold reasons count retries + 1`,
+    /35 s/.test(fix.fixText) && /15 s/.test(fix.fixText) && /limit 200 s/.test(fix.fixText) && /on 52 s/.test(fix.fixText) && /on 7 s/.test(fix.fixText)
+    && fix.tags.includes('restart') && fix.tags.includes('5 failed hot fixes') && fix.chips.length === 8, fix);
+  await focus(`${fold('fix')} .panel-viz-play`);
+  await sleep(300);
+  const first = await read();
+  for (let i = 0; i < 100 && (await read()).seqPlay === 'Stop'; i += 1) await sleep(100);
+  const done = await read();
+  check(`${tag} GPS views: "Play: no sky" shows five failed hot fixes, a failed cold one, then fixes again`, first.chips.length >= 1 && first.chips.length < 8 && first.seqPlay === 'Stop'
+    && done.chips.join('|') === '✗ Hot 31 s|✗ Hot 31 s|✗ Hot 31 s|✗ Hot 31 s|✗ Hot 31 s|✗ Cold 31 s|✓ Cold 52 s|✓ Hot 7 s', { first: first.chips, done: done.chips });
+
+  await clickIfNot(panelToggle('ublox_active_tracking'));
+  await evaluate(`${q(fold('day'))}.open = true`);
+  await sleep(150);
+  const active = await read();
+  check(`${tag} GPS views: active tracking hides hot and cold fixes and draws position reads`, active.fixHidden && !active.dayHidden && active.count === 'The GPS stays on all day.' && active.read > 200 && active.hot === 0, active);
+  await clickIfNot('.panel-field-switch[data-keys~="ublox_send_interval"] input', false);
+  await sleep(100);
+  const off = await read();
+  check(`${tag} GPS views: no day without scheduled fixes`, off.dayHidden && off.count === '', off);
+}
 async function minSatellites(tag) {
   const key = 'ublox_min_satellites', sel = panelInput(key);
   await clickIfNot(panelToggle(key));
@@ -1221,7 +1276,7 @@ async function offlineCache(tag) {
 try {
   for (const page of (process.env.ONLY ? [`/${process.env.ONLY}.html`] : ['/composer.html', '/index.html'])) {
     const tag = `[${page.slice(1, -5)} ${ios ? 'ios' : mobile ? 'mobile' : 'desktop'}]`;
-    const scenarios = [fixInterval, nightInterval, minSatellites, coordinate, utcHour, listInterval, exportPath, vhfPreview];
+    const scenarios = [fixInterval, nightInterval, minSatellites, coordinate, utcHour, listInterval, exportPath, vhfPreview, gpsViews];
     if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, dfuPage, offlineCache);
     for (const scenario of scenarios.filter(f => !process.env.SCENARIO || process.env.SCENARIO.split(',').includes(f.name))) {
       await loadPage(page);
