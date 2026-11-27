@@ -50,6 +50,16 @@ settings-UI change must be checked against them. Open items:
    progress, a toast confirms, and no dialog opens; then apply an edit the device rejects and
    confirm the outcome dialog opens and its Close button is reachable on a phone.
 
+10. tracker_type and ble_adv in profiles (2026-11-27): export on SP051307 and check that the
+   file has `tracker_type` and `ble_adv: true`; import it on the same collar -> zero changes.
+   Edit the file to `ble_adv: false` and a different tracker type, import: the ble_adv row is
+   unticked with the Bluetooth warning, the tracker type is written and the device card's icon
+   follows after the next status. Only on a bench collar with a working LoRaWAN downlink: tick
+   ble_adv, import, disconnect, and confirm the collar no longer advertises until the downlink
+   switches it back on. Profiles exported before this date lack both keys and import as before.
+   In the All settings list, switch "BLE advertising enabled" off and tap Apply: the question
+   names the collar, Cancel writes nothing.
+
 ## Offline first (added 2026-10-28, field test pending)
 
 Tim reported that the app took very long to open offline or on a bad connection in Namibia.

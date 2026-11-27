@@ -784,6 +784,17 @@
     </div>
   </div>
 
+  <div id="ble-adv-off-confirm-overlay" class="dfu-waiting-overlay hidden" role="dialog" aria-modal="true">
+    <div class="dfu-waiting-card">
+      <div class="dfu-waiting-text">Switch Bluetooth off?</div>
+      <div id="ble-adv-off-confirm-text" class="flash-log-overlay-message">After the disconnect the collar cannot be found or connected to over Bluetooth.</div>
+      <div class="dfu-confirmation-actions">
+        <button id="ble-adv-off-cancel" class="secondary" type="button">Cancel</button>
+        <button id="ble-adv-off-confirm" type="button">Switch Bluetooth off</button>
+      </div>
+    </div>
+  </div>
+
   <div id="cmdq-enable-confirm-overlay" class="dfu-waiting-overlay hidden" role="dialog" aria-modal="true">
     <div class="dfu-waiting-card">
       <div class="dfu-waiting-text">Switching CMDQ on disconnects this app</div>
@@ -968,7 +979,12 @@
     const LR_MESSAGING_MAX_LEN = 46;
     const MESSENGER_POLL_MS = 30000;
 
-    const excludeFromImportExport = ['tracker_type', 'ble_adv'];
+    // Switching Bluetooth advertising off (ble_adv) leaves a collar that cannot be found again
+    // once this connection ends: the firmware stops advertising as soon as the value is written
+    // (bt_interface.c), and only a LoRaWAN or satellite downlink can switch it back on. The
+    // setting is exported and imported like any other, but an import that would switch it off
+    // starts unticked in the preview and says why.
+    const BLE_ADV_OFF_IMPORT_WARNING = 'This switches Bluetooth off: after the disconnect the collar cannot be found or connected to again until a LoRaWAN or satellite downlink switches it back on. Left out unless you tick it.';
     const messengerState = {
       messages: [],
       unread: null,
@@ -1111,6 +1127,7 @@
     let ubloxFixMapMarker = null;
     const currentSettingValues = new Map();
     let cmdqEnableConfirmResolver = null;
+    let bleAdvOffConfirmResolver = null;
     // Set while CMDQ is being switched on: the collar drops the connection for its first scan,
     // so the disconnect that follows is expected. { name, until (ms), seconds }.
     let cmdqDisconnectExpected = null;
@@ -1300,6 +1317,40 @@
       }
       const setting = getByKey('cmdq_enabled');
       return Boolean(setting) && !isTrueSettingValue(currentSettingValues.get(String(setting.id)));
+    }
+
+    // Switching Bluetooth advertising off: this connection stays, but once it ends the collar
+    // no longer advertises (stop_bt_advertisement in the firmware's bt_interface.c) and this
+    // app cannot find it again. Apply, Review and the per-setting Update ask first; the import
+    // preview has its own unticked row with the same warning.
+    function isBleAdvSwitchOff(key, value) {
+      if (key !== 'ble_adv' || PanelEngine.toBool(value) || !document.body.classList.contains('connected')) {
+        return false;
+      }
+      const setting = getByKey('ble_adv');
+      const current = setting ? currentSettingValues.get(String(setting.id)) : undefined;
+      return Boolean(setting) && (current === undefined || PanelEngine.toBool(current));
+    }
+
+    function resolveBleAdvOffConfirm(confirmed) {
+      document.getElementById('ble-adv-off-confirm-overlay')?.classList.add('hidden');
+      if (typeof bleAdvOffConfirmResolver === 'function') {
+        const resolver = bleAdvOffConfirmResolver;
+        bleAdvOffConfirmResolver = null;
+        resolver(Boolean(confirmed));
+      }
+    }
+
+    function requestBleAdvOffConfirm() {
+      const textEl = document.getElementById('ble-adv-off-confirm-text');
+      if (textEl) {
+        const name = lastConnectedDeviceName || 'The collar';
+        textEl.textContent = `${name} stops advertising as soon as this is written. This connection stays, but after the disconnect the collar cannot be found or connected to over Bluetooth again: no settings, no log download, no firmware update. Only a LoRaWAN or satellite downlink can switch Bluetooth back on.`;
+      }
+      return new Promise((resolve) => {
+        bleAdvOffConfirmResolver = resolve;
+        document.getElementById('ble-adv-off-confirm-overlay')?.classList.remove('hidden');
+      });
     }
 
     function shouldConfirmCmdqEnable(settingId, newValue) {
@@ -3841,9 +3892,6 @@
       // rather than written with the input's default, and the toast says how many.
       const missing = [];
       for (const [key, setting] of Object.entries(settingsData.settings)) {
-        if (excludeFromImportExport.includes(key)) {
-          continue;
-        }
         if (!includeCredentials && isCredentialSetting(setting)) {
           continue;
         }
@@ -3889,7 +3937,8 @@
         const selectAllLabel = document.getElementById('import-preview-select-all-label');
         const selectAll = document.getElementById('import-preview-select-all');
         const changedRows = rows.filter(row => !row.unchanged);
-        const excludedKeys = new Set();
+        // A change that carries a warning starts unticked; ticking it is a deliberate choice.
+        const excludedKeys = new Set(selectable ? changedRows.filter(row => row.warning).map(row => row.key) : []);
 
         titleEl.textContent = title;
         subtitleEl.textContent = subtitle;
@@ -3944,6 +3993,7 @@
               ${name}
               <div class="import-preview-meta">${row.key} (${row.id})</div>
               ${row.description ? `<div class="import-preview-desc">${row.description}</div>` : ''}
+              ${row.warning ? `<div class="import-preview-warning">${escapeHtml(row.warning)}</div>` : ''}
             </td>
             <td class="${row.unchanged ? 'import-preview-cell-unchanged' : ''}">${row.current}</td>
             <td class="${row.unchanged ? 'import-preview-cell-unchanged' : ''}">
@@ -4109,7 +4159,7 @@
           const previewRows = [];
           const includeCredentials = document.getElementById('import-credentials-toggle')?.checked ?? false;
 
-          const entries = Object.entries(importedSettings).filter(([key]) => !excludeFromImportExport.includes(key));
+          const entries = Object.entries(importedSettings);
           filteredEntries = [];
 
           for (const [key, value] of entries) {
@@ -4134,7 +4184,9 @@
               description: getSettingDescription(key),
               current: formatSettingValueForPreview(key, settingObj, currentValue, value, 'current'),
               next: formatSettingValueForPreview(key, settingObj, value, currentValue, 'next'),
-              unchanged
+              unchanged,
+              // Starts unticked: see BLE_ADV_OFF_IMPORT_WARNING.
+              warning: key === 'ble_adv' && !unchanged && !PanelEngine.toBool(value) ? BLE_ADV_OFF_IMPORT_WARNING : ''
             });
           }
 
@@ -4187,7 +4239,8 @@
           await applyOrderedSettingChanges(selected, selectedRows, {
             title: `Importing ${selected.length} setting${selected.length === 1 ? '' : 's'}`,
             subtitle: `File: ${file.name}`,
-            noun: 'setting'
+            noun: 'setting',
+            bleAdvOffConfirmed: true
           });
         } catch (error) {
           console.error('Error importing settings:', error);
@@ -6945,7 +6998,16 @@
     // Write each item in order, read it back, and report; shared by Apply, Review-and-apply and
     // Import. With `inline`, progress goes to the pending bar instead of the dialog, and the
     // dialog only opens when the outcome needs attention.
-    async function applyOrderedSettingChanges(ordered, rows, { title, noun = 'change', subtitle = 'Writing and confirming...', inline = false }) {
+    async function applyOrderedSettingChanges(ordered, rows, { title, noun = 'change', subtitle = 'Writing and confirming...', inline = false, bleAdvOffConfirmed = false }) {
+      // Switching Bluetooth advertising off is asked first; the import has asked already, with
+      // the unticked row in its preview.
+      if (!bleAdvOffConfirmed && ordered.some(item => isBleAdvSwitchOff(item.key, item.value))) {
+        if (!await requestBleAdvOffConfirm()) {
+          log('Switching Bluetooth advertising off cancelled; nothing was written.');
+          showToast('Nothing was written. The changes are still pending.');
+          return null;
+        }
+      }
       // Switching CMDQ on makes the collar drop the connection at once: warn first, and write it
       // last so every other change is written and confirmed before the link goes.
       const cmdqItem = ordered.find(item => isCmdqSwitchOn(item.key, item.value));
@@ -10566,6 +10628,10 @@
     async function updateSetting(settingId) {
       const rowElement = document.getElementById(`setting-${settingId}`);
       const newValue = getInputValue(settingId);
+      if (isBleAdvSwitchOff(getById(settingId)[0], newValue) && !await requestBleAdvOffConfirm()) {
+        restoreSettingValue(settingId);
+        return;
+      }
       const cmdqSwitchOn = shouldConfirmCmdqEnable(settingId, newValue);
       if (cmdqSwitchOn) {
         const confirmed = await requestCmdqEnableConfirm();
@@ -10584,6 +10650,9 @@
         rowElement.classList.remove('disabled');
       }
     }
+
+    document.getElementById('ble-adv-off-cancel')?.addEventListener('click', () => resolveBleAdvOffConfirm(false));
+    document.getElementById('ble-adv-off-confirm')?.addEventListener('click', () => resolveBleAdvOffConfirm(true));
 
     const cmdqEnableCancelButton = document.getElementById('cmdq-enable-cancel');
     if (cmdqEnableCancelButton) {

@@ -449,6 +449,20 @@ settings blocks are hidden because the panels edit those settings now.
   `exportSettingValue`, which treats the device's typed booleans and the inputs' strings alike.
   Exports made between 2026-09-25 and 2026-10-20 wrote every enabled on/off setting as `false`
   (the device's boolean was compared with the string "true"); re-export such profiles.
+- `tracker_type` and `ble_adv` are part of a profile since 2026-11-27. The main page had left
+  both out of every export, and dropped them from an imported file, since the first import and
+  export of 2024-12-30; it was a hard-coded list, not a firmware version difference (every
+  bundled schema from v4.4.2 to v8.2.0 has both, and the composer always exported them). The
+  tracker type is a plain user setting in the firmware (it only chooses the type the status
+  message reports, `status.c`), so it travels like any other. `ble_adv` is the reason for care:
+  the firmware stops advertising as soon as `false` is written (`bt_interface.c`), and after the
+  disconnect the collar can only be reached by a LoRaWAN or satellite downlink. An import that
+  would switch it off therefore starts unticked in the preview, with a warning on its row;
+  ticking it is a deliberate choice. Switching it on, or an unchanged value, is treated like any
+  other setting. Switching it off from the All settings list asks first as well
+  (`requestBleAdvOffConfirm`), from Apply, Review and the per-setting Update: Cancel writes
+  nothing and keeps the change pending. Unlike CMDQ the connection stays, so the write order is
+  not changed. Harness scenarios `importBleAdv` and `bleAdvOff`.
 - A feature is set up first and switched on last (Tim, 2026-11-11): a feature's own on/off
   switch never greys out its settings, so the CMDQ search, fence, external switch, WiFi and BLE
   scanning, Iridium, S-Band, VHF, air quality, motion-triggered GPS, outdoor detection, satellite

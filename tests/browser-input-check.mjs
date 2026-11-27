@@ -448,6 +448,79 @@ async function importSelect(tag) {
   check(`${tag} import preview: an unticked change is not written, the others are`, written.status && written.adr && !written.rejoin && written.count === 2, written);
 }
 
+// tracker_type and ble_adv travel with a profile like every other setting (they were left out
+// until 2026-11-27). An import that would switch Bluetooth advertising off starts unticked and
+// says why, because the collar cannot be reached over Bluetooth afterwards.
+async function importBleAdv(tag) {
+  await evaluate(FAKE_DEVICE);
+  const exported = await evaluate(`(() => { discardPendingChanges(); const keep = saveTextFileCompat; let json = null;
+    saveTextFileCompat = (name, contents) => { json = contents; };
+    try { exportToJson({ includeCredentials: true }); } finally { saveTextFileCompat = keep; }
+    const p = JSON.parse(json || '{}'); return { tracker: p.tracker_type, adv: p.ble_adv }; })()`);
+  check(`${tag} export: tracker_type and ble_adv are in the file, typed`, exported.tracker === 0 && exported.adv === true, exported);
+  const open = profile => evaluate(`(() => { const file = new File([${JSON.stringify(JSON.stringify(profile))}], 'profile.json', { type: 'application/json' });
+    const dt = new DataTransfer(); dt.items.add(file); const input = document.getElementById('import-file'); input.files = dt.files; importFromJson(); return true; })()`);
+  await open({ tracker_type: 2, ble_adv: false, status_send_interval: 7200 });
+  await waitFor(`!document.getElementById('import-preview-overlay').classList.contains('hidden') && document.querySelector('#import-preview-rows input[data-key]')`);
+  const preview = await evaluate(`({ boxes: Array.from(document.querySelectorAll('#import-preview-rows input[data-key]')).map(b => b.dataset.key + ':' + b.checked),
+    warning: (document.querySelector('#import-preview-rows .import-preview-warning') || {}).textContent || '',
+    warnedRow: (document.querySelector('#import-preview-rows .import-preview-warning')?.closest('tr').querySelector('input[data-key]') || {}).dataset?.key,
+    confirm: document.getElementById('import-preview-confirm').textContent })`);
+  check(`${tag} import preview: switching ble_adv off starts unticked with a warning, tracker_type is ticked`,
+    preview.boxes.includes('ble_adv:false') && preview.boxes.includes('tracker_type:true') && preview.boxes.includes('status_send_interval:true')
+    && /Bluetooth off/.test(preview.warning) && preview.warnedRow === 'ble_adv' && preview.confirm === 'Import 2 of 3', preview);
+  await focus('#import-preview-confirm');
+  const addr = k => `parseInt(settingsData.settings.${k}.id, 16)`;
+  await waitFor(`window.__writes.filter(w => w[0] === 0x03).length >= 2 && /complete|confirmed/i.test(document.getElementById('import-preview-progress-text').textContent + document.getElementById('toast').innerText)`, 15000).catch(() => null);
+  await sleep(300);
+  const written = await evaluate(`(() => { const a = window.__writes.filter(w => w[0] === 0x03).map(w => (w[1] << 8) | w[2]);
+    return { tracker: a.includes(${addr('tracker_type')}), adv: a.includes(${addr('ble_adv')}), status: a.includes(${addr('status_send_interval')}), count: a.length }; })()`);
+  check(`${tag} import: tracker_type is written, the unticked ble_adv is not`, written.tracker && written.status && !written.adv && written.count === 2, written);
+  await evaluate(`(() => { const c = document.getElementById('import-preview-cancel'); if (c && !document.getElementById('import-preview-overlay').classList.contains('hidden')) c.click(); return true; })()`);
+  await sleep(200);
+  // Switching advertising on carries no warning and is ticked like any other change.
+  await evaluate(`(() => { const s = settingsData.settings.ble_adv; currentSettingValues.set(String(s.id), false); return true; })()`);
+  await open({ ble_adv: true });
+  await waitFor(`!document.getElementById('import-preview-overlay').classList.contains('hidden') && document.querySelector('#import-preview-rows input[data-key="ble_adv"]')`);
+  const on = await evaluate(`({ box: document.querySelector('#import-preview-rows input[data-key="ble_adv"]').checked, warning: !!document.querySelector('#import-preview-rows .import-preview-warning') })`);
+  check(`${tag} import preview: switching ble_adv on is ticked and carries no warning`, on.box && !on.warning, on);
+  await evaluate(`(() => { document.getElementById('import-preview-cancel').click(); const s = settingsData.settings.ble_adv; currentSettingValues.set(String(s.id), true); return true; })()`);
+  await sleep(200);
+}
+
+// Switching ble_adv off from the settings list asks first: Cancel writes nothing and keeps the
+// edit pending, the confirm writes it.
+async function bleAdvOff(tag) {
+  await evaluate(FAKE_DEVICE);
+  await evaluate(`(() => { discardPendingChanges(); lastConnectedDeviceName = 'SP05TEST'; document.getElementById('toast').innerText = '';
+    const s = settingsData.settings.ble_adv; currentSettingValues.set(String(s.id), true); setInputValue(s.id, 'false'); __onInputChanged(s.id); return true; })()`);
+  await sleep(100);
+  const hidden = () => evaluate(`document.getElementById('ble-adv-off-confirm-overlay').classList.contains('hidden')`);
+  const writes = () => evaluate(`window.__writes.filter(w => w[0] === 0x03).map(w => (w[1] << 8) | w[2])`);
+  await focus('#pending-changes-apply');
+  await waitFor(`!document.getElementById('ble-adv-off-confirm-overlay').classList.contains('hidden')`);
+  const asked = { text: await evaluate(`document.getElementById('ble-adv-off-confirm-text').textContent`), writes: (await writes()).length };
+  await focus('#ble-adv-off-cancel');
+  await sleep(150);
+  const cancelled = { hidden: await hidden(), writes: (await writes()).length, draft: await evaluate(`settingsDraft.size`), toast: await evaluate(`document.getElementById('toast').innerText`) };
+  check(`${tag} ble_adv off: Apply asks first, naming the collar, before any write`, asked.writes === 0 && /SP05TEST stops advertising/.test(asked.text) && /downlink/.test(asked.text), asked);
+  check(`${tag} ble_adv off: Cancel writes nothing and keeps the change pending`, cancelled.hidden && cancelled.writes === 0 && cancelled.draft === 1 && /Nothing was written/.test(cancelled.toast), cancelled);
+  await focus('#pending-changes-apply');
+  await waitFor(`!document.getElementById('ble-adv-off-confirm-overlay').classList.contains('hidden')`);
+  await focus('#ble-adv-off-confirm');
+  const addr = await evaluate(`parseInt(settingsData.settings.ble_adv.id, 16)`);
+  await waitFor(`settingsDraft.size === 0 && window.__writes.some(w => w[0] === 0x03)`, 15000).catch(() => null);
+  const done = { writes: await writes(), draft: await evaluate(`settingsDraft.size`), value: await evaluate(`currentSettingValues.get(String(settingsData.settings.ble_adv.id))`) };
+  check(`${tag} ble_adv off: the confirm writes it and the device reads back off`, done.writes.includes(addr) && done.draft === 0 && done.value === false, done);
+  // Back on: no question.
+  await evaluate(`(() => { window.__writes = []; const s = settingsData.settings.ble_adv; setInputValue(s.id, 'true'); __onInputChanged(s.id); return true; })()`);
+  await sleep(100);
+  await focus('#pending-changes-apply');
+  await waitFor(`settingsDraft.size === 0 && window.__writes.some(w => w[0] === 0x03)`, 15000).catch(() => null);
+  const on = { hidden: await hidden(), value: await evaluate(`currentSettingValues.get(String(settingsData.settings.ble_adv.id))`) };
+  check(`${tag} ble_adv on: written without a question`, on.hidden && on.value === true, on);
+}
+
 // Switching CMDQ on makes the collar drop the connection for its first scan (as long as the
 // search interval). Apply asks first and writes nothing on Cancel; on confirm the other changes
 // are written first and CMDQ last, and the disconnect that follows opens a CMDQ-specific
@@ -1277,7 +1350,7 @@ try {
   for (const page of (process.env.ONLY ? [`/${process.env.ONLY}.html`] : ['/composer.html', '/index.html'])) {
     const tag = `[${page.slice(1, -5)} ${ios ? 'ios' : mobile ? 'mobile' : 'desktop'}]`;
     const scenarios = [fixInterval, nightInterval, minSatellites, coordinate, utcHour, listInterval, exportPath, vhfPreview, gpsViews];
-    if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, dfuPage, offlineCache);
+    if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, importBleAdv, bleAdvOff, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, dfuPage, offlineCache);
     for (const scenario of scenarios.filter(f => !process.env.SCENARIO || process.env.SCENARIO.split(',').includes(f.name))) {
       await loadPage(page);
       try { await scenario(tag, page); } catch (error) { check(`${tag} ${scenario.name}`, false, { error: error.message }); }
