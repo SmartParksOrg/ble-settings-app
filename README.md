@@ -1,6 +1,14 @@
 # ble-settings-app
 A simple Web Application that uses Web BLE to connect, read and write settings of a OpenCollar Edge device.
 
+## Licence
+
+GPL-3.0, see `LICENSE`. The settings metadata and the panel files (`settings-meta.json`,
+`panels/panel-definitions.js`, `panels/panel-engine.js`) are also available under the MIT
+licence, see `LICENSE-MIT-panels.md`: Smart Parks Protect copies them at a pinned commit for
+its device settings page, so a change to these three files reaches Protect at its next sync.
+Keep `panel-engine.js` free of screen code and of anything that is not Smart Parks' own.
+
 ## Running locally
 
 This app is a static web app. There is no build step and no `package.json`.
