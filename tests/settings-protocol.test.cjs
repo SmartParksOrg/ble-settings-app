@@ -132,7 +132,7 @@ test('the schema dropdown lists releases first and development snapshots in a Be
     assert.deepEqual(group.children.map(o => o.value), ['./settings/settings-v8.2.0.json']);
     assert.equal(group.children[0].textContent, 'settings-v8.2.0.json (beta)');
     const releases = rest.slice(0, -1);
-    assert.equal(releases[0].value, './settings/settings-v8.0.3.json', 'the latest release is the first real choice');
+    assert.equal(releases[0].value, './settings/settings-v8.0.4.json', 'the latest release is the first real choice');
     assert.ok(releases.every(o => o.tag === 'option' && !/beta/.test(o.textContent)));
     assert.equal(releases.length + group.children.length, ctx.evaluate('SETTINGS_FILES.length'));
 });
@@ -143,7 +143,7 @@ test('schema selection compares numeric major/minor versions', () => {
     assert.equal(ctx.findSettingsFileForFirmware({ ver_fw_major: 8, ver_fw_minor: 0 }, files), 'settings-v8.0.0.json');
     assert.equal(ctx.findSettingsFileForFirmware({ ver_fw_major: 8, ver_fw_minor: 1 }, files), null);
     assert.equal(ctx.findSettingsFileForFirmware({ ver_fw_major: 9, ver_fw_minor: 0 }, files), null);
-    assert.equal(ctx.findSettingsFileForFirmware({ ver_fw_major: 8, ver_fw_minor: 0 }), 'settings-v8.0.3.json');
+    assert.equal(ctx.findSettingsFileForFirmware({ ver_fw_major: 8, ver_fw_minor: 0 }), 'settings-v8.0.4.json');
     assert.equal(ctx.findSettingsFileForFirmware({ ver_fw_major: 8, ver_fw_minor: 2 }), 'settings-v8.2.0.json', 'the 8.2.0 beta schema');
     assert.equal(ctx.findSettingsFileForFirmware({ ver_fw_major: 8, ver_fw_minor: 1 }), null, 'no 8.1 schema is bundled any more');
     assert.equal(ctx.findSettingsFileForFirmware({ ver_fw_major: 8, ver_fw_minor: 3 }), null);

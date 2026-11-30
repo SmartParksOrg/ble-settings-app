@@ -2092,6 +2092,7 @@ function setupMcuManager() {
       const now = Date.now();
       if (!dfuState.uploadFirstAckAt && dfuState.uploadStartedAt) {
         dfuState.uploadFirstAckAt = now;
+        setUserStatus('Uploading firmware...', 'success');
         logDfu(`First ack after ${formatElapsedMs(now - dfuState.uploadStartedAt)} (offset=${off}).`);
         lastChunkAckLogAt = now;
         lastChunkAckOffset = off;
@@ -2933,7 +2934,9 @@ async function startUpload() {
   updateUploadStatus('finish', 'pending', '');
   setDfuStepGroup('pending', '');
   logDfu('Starting DFU upload...');
-  setUserStatus('Uploading firmware...', 'success');
+  // The collar erases its update slot before it answers the first packet (about 16 s
+  // measured on a RangerEdge), so the progress bar sits at 0% for a while.
+  setUserStatus('Preparing the device for the update, this can take up to 30 seconds...', 'success');
   const mtu = dfuState.mcumgr.getMtu ? dfuState.mcumgr.getMtu() : 'unknown';
   const timeout = dfuState.mcumgr.getChunkTimeout ? dfuState.mcumgr.getChunkTimeout() : 'unknown';
   const fallbacks = dfuState.mcumgr.getMtuFallbacks ? dfuState.mcumgr.getMtuFallbacks() : [];

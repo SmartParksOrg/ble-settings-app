@@ -50,6 +50,10 @@ class MCUManager {
         this._uploadIsInProgress = false;
         this._initialChunkTimeout = Number.isFinite(di.chunkTimeout) && di.chunkTimeout > 0 ? di.chunkTimeout : 5000;
         this._chunkTimeout = this._initialChunkTimeout; // If sending a chunk is not completed in this time, it will be retried
+        // The first packet waits longer: legacy img_mgmt (no CONFIG_IMG_ERASE_PROGRESSIVELY, as in
+        // OpenCollar 6.x to 8.x) erases the whole secondary slot before it answers, which took
+        // about 16 s on a RangerEdge. Resending offset 0 sooner restarts the upload.
+        this._firstAckTimeout = Number.isFinite(di.firstAckTimeout) && di.firstAckTimeout > 0 ? di.firstAckTimeout : 30000;
         this._consecutiveTimeouts = 0;
         this._maxConsecutiveTimeouts = 2; // After this many timeouts, try increasing timeout
         this._maxTotalTimeouts = 6; // After this many total timeouts, give up
@@ -484,7 +488,8 @@ class MCUManager {
     }
     _armChunkTimeout() {
         this._clearChunkTimeout();
-        this._uploadTimeout = setTimeout(() => this._onChunkTimeout(), this._chunkTimeout);
+        const ms = this._lastAckOffset === null ? Math.max(this._chunkTimeout, this._firstAckTimeout) : this._chunkTimeout;
+        this._uploadTimeout = setTimeout(() => this._onChunkTimeout(), ms);
     }
     _clearChunkTimeout() {
         if (this._uploadTimeout) {
@@ -691,7 +696,7 @@ class MCUManager {
         this._imageSha = new Uint8Array(await this._hash(image));
 
         this._debug(`[MCUManager DEBUG] Upload config: mtu=${this._mtu} bytes, timeout=${this._chunkTimeout}ms, pipeline=${this._window}`);
-        this._logger.info(`DFU: Upload begin len=${image.byteLength} mtu=${this._mtu} timeout=${this._chunkTimeout}ms pipeline=${this._window}`);
+        this._logger.info(`DFU: Upload begin len=${image.byteLength} mtu=${this._mtu} timeout=${this._chunkTimeout}ms first-ack timeout=${Math.max(this._chunkTimeout, this._firstAckTimeout)}ms pipeline=${this._window}`);
         if (this._imageUploadProgressCallback) {
             this._imageUploadProgressCallback({ percentage: 0 });
         }

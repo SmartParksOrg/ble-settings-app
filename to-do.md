@@ -166,6 +166,15 @@ Verify on a manually flashed 8.2.0 tracker and station:
 12. Discovery retries: set 2 on a tracker, apply, read back 2; the LP0 summary names it. The
    signal checks default reads 1 1 1 100 0 20 in the All settings list after a factory reset.
 
+## Firmware v8.0.4 (bundled 2026-11-30, hardware test pending)
+
+Schema and TTN decoder identical to v8.0.3; the 15 open-collar DFU images replace v8.0.3's
+(all pass the app's MCUboot image check with a valid hash). The release has no AirQ build, so
+AirQ collars stay on air-quality-v8.0.3. 8.0.4 fixes motion-triggered GPS skipping 4 of every 5
+fixes from about 20.8 days after boot. Verify: the app auto-selects settings-v8.0.4.json on an
+8.0.4 device, the built-in list offers 8.0.4 for standard collars and 8.0.3 AirQ for rangeredge,
+the 8.0.4 notes show, and a DFU to 8.0.4 completes with the automatic reconnect.
+
 ## Firmware v8.0.3 (bundled 2026-10-07, hardware test pending)
 
 Schema identical to v8.0.0/v8.0.1/v8.0.2; DFU bundles for open-collar (15 variants) and
@@ -342,6 +351,14 @@ than 7.2 and logs timestamps, the first ack and the moment of a lost connection.
    line (`04F40E04...`) means the collar rebooted.
 4. Pipelined uploads (3 in flight) have not been confirmed on hardware either: run a full DFU on
    SP051307 with 3 and with 1 packet in flight and note the times.
+
+Tim's own DFU of a RangerEdge on 6.15 to 8.0.3 (2026-11-30, after the change above) completed:
+one packet in flight was picked by itself, the collar answered the first packet only after
+about 16 s (the full slot erase, see README), the upload ran 3 min at about 2 KB/s at MTU 160,
+and the reconnect after the swap took 45 s. Since then the first packet waits up to 30 s, so the
+MTU stays at 240. Her drop came within 5 s of the start, during that erase: if her retest still
+drops, the erase while her phone holds the link is the prime suspect (a firmware question:
+`CONFIG_IMG_ERASE_PROGRESSIVELY=y` would erase page by page as data arrives).
 
 ## DFU reconnect on Chrome for macOS, Actions import, LoRaWAN feature row (2026-11-12, hardware test pending)
 

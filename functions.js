@@ -86,6 +86,7 @@ const customInputRenderers = {
 // selects them for a collar that reports that version.
 const SETTINGS_FILES = [
     "settings-v8.2.0.json", // beta: 8.2.0 pre-release schema (LP0 offload), see README
+    "settings-v8.0.4.json",
     "settings-v8.0.3.json",
     "settings-v8.0.2.json",
     "settings-v8.0.1.json",

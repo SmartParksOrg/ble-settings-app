@@ -269,7 +269,7 @@ test('pipelining keeps three packets in flight, aligns chunks, and resends a los
 
 test('a chunk timeout with nothing acknowledged drops to one packet in flight and a smaller MTU', async () => {
     const MCUManager = loadMcuManager();
-    const manager = new MCUManager({ mtu: 240, chunkTimeout: 80, pipelineDepth: 3, logger: silent });
+    const manager = new MCUManager({ mtu: 240, chunkTimeout: 80, firstAckTimeout: 80, pipelineDepth: 3, logger: silent });
     const characteristic = fakeCharacteristic();
     manager._characteristic = characteristic;
     manager.onImageUploadProgress(() => {});
@@ -285,6 +285,33 @@ test('a chunk timeout with nothing acknowledged drops to one packet in flight an
         assert.equal(characteristic.writes.length, 4, 'resent from offset 0 after the timeout');
         assert.equal(decodeWrite(characteristic, 3).off, 0);
         assert.ok(characteristic.writes[3].length <= 200);
+        assert.deepEqual(errors, []);
+    } finally {
+        manager.cancelUpload();
+    }
+});
+
+test('the first packet waits for the slot erase: the first-ack timeout applies until the first ack, then the chunk timeout', async () => {
+    const MCUManager = loadMcuManager();
+    const manager = new MCUManager({ mtu: 240, chunkTimeout: 40, firstAckTimeout: 200, pipelineDepth: 1, logger: silent });
+    assert.equal(new MCUManager({ logger: silent })._firstAckTimeout, 30000, 'defaults to 30 s');
+    const characteristic = fakeCharacteristic();
+    manager._characteristic = characteristic;
+    manager.onImageUploadProgress(() => {});
+    const errors = [];
+    manager.onImageUploadError(error => errors.push(error));
+    try {
+        await manager.cmdUpload(new Uint8Array(2000).buffer);
+        await wait(120); // three chunk timeouts, well inside the first-ack timeout
+        assert.equal(characteristic.writes.length, 1, 'offset 0 is not resent while the device erases');
+        assert.equal(manager.getMtu(), 240, 'the MTU is kept');
+        const c0 = decodeWrite(characteristic, 0);
+        ackFrame(manager, dataLength(c0));
+        await wait(5);
+        assert.equal(characteristic.writes.length, 2);
+        await wait(70); // after the first ack the normal chunk timeout applies
+        assert.equal(characteristic.writes.length, 3, 'the unanswered second packet is resent');
+        assert.equal(decodeWrite(characteristic, 2).off, dataLength(c0));
         assert.deepEqual(errors, []);
     } finally {
         manager.cancelUpload();

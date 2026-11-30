@@ -334,17 +334,21 @@ the dropdown and the composer opens with the latest release instead.
 The app and HEX composer support both the legacy settings protocol and the family-based
 protocol released in OpenCollar v8.0.0. The bundled `settings/settings-v8.0.0.json` is the
 unmodified [v8.0.0 release asset](https://github.com/SmartParksOrg/smartparks-opencollar-edge-fw-public/releases/tag/v8.0.0),
-`settings/settings-v8.0.1.json`, `settings/settings-v8.0.2.json` and `settings/settings-v8.0.3.json`
-are the unmodified
+`settings/settings-v8.0.1.json` to `settings/settings-v8.0.4.json` are the unmodified
 [v8.0.1](https://github.com/SmartParksOrg/smartparks-opencollar-edge-fw-public/releases/tag/v8.0.1),
-[v8.0.2](https://github.com/SmartParksOrg/smartparks-opencollar-edge-fw-public/releases/tag/v8.0.2) and
-[v8.0.3](https://github.com/SmartParksOrg/smartparks-opencollar-edge-fw-public/releases/tag/v8.0.3) release assets.
-The v8.0.1, v8.0.2 and v8.0.3 schemas are identical in content to v8.0.0; they are bundled so the app
-selects the latest patch release and shows its firmware notes. Bundled DFU releases live in
-`assets/dfu/releases/open-collar-v8.0.<patch>/` and `assets/dfu/releases/air-quality-v8.0.<patch>/`.
+[v8.0.2](https://github.com/SmartParksOrg/smartparks-opencollar-edge-fw-public/releases/tag/v8.0.2),
+[v8.0.3](https://github.com/SmartParksOrg/smartparks-opencollar-edge-fw-public/releases/tag/v8.0.3) and
+[v8.0.4](https://github.com/SmartParksOrg/smartparks-opencollar-edge-fw-public/releases/tag/v8.0.4) release assets.
+The v8.0.1 to v8.0.4 schemas are identical in content to v8.0.0 (and the 8.0.4 TTN decoder to
+8.0.3's); they are bundled so the app selects the latest patch release and shows its firmware
+notes. Bundled DFU releases live in `assets/dfu/releases/open-collar-v8.0.<patch>/` and
+`assets/dfu/releases/air-quality-v8.0.<patch>/`.
 The v8.0.2 DFU bundles were removed on 2026-10-07 so the built-in list offers v8.0.3, which
-fixes the missing `error_ublox` status flag; the v8.0.2 settings schema stays so devices still
-on 8.0.2 can be read and updated.
+fixes the missing `error_ublox` status flag. On 2026-11-30 the open-collar v8.0.3 bundles were
+replaced by v8.0.4 (15 variants), which fixes motion-triggered GPS skipping 4 of every 5 fixes
+from about 20.8 days after boot. The 8.0.4 release has no AirQ build, so `air-quality-v8.0.3`
+stays the latest AirQ firmware. The older schemas stay so devices still on them can be read and
+updated.
 
 - Legacy settings use `id length data`; v8 settings use `family id length data`.
 - Runtime value responses also include a family byte in v8 (currently `0xA0`).
@@ -771,6 +775,13 @@ flight" in the Advanced card always wins. DFU lines in the Debug log carry the t
 millisecond, the first acknowledgement is logged with the time it took, progress is logged
 every percent up to 5 % and then every 5 %, and a connection lost during the upload logs how
 long after the start it happened and how many bytes the device had acknowledged.
+
+The first packet waits up to 30 s for its answer (later packets 5 s), and the status says the
+device is being prepared until then. The firmware (6.x to 8.x) is built without
+`CONFIG_IMG_ERASE_PROGRESSIVELY`, so the first packet makes it erase the whole 476 KB secondary
+slot before it replies: about 16 s on a RangerEdge on 6.15. With the old 5 s timeout the app
+resent offset 0 three times, which restarts the upload, and stepped the MTU down to 160 for the
+whole image (2026-11-30, Tim's 6.15 to 8.0.3 DFU, which still completed in 3 min 15 s).
 
 The firmware version named in the completion toast, the overlay and the "already installed"
 notice comes from the selected file's name (`...-v8.0.3.bin`), not from the MCUboot image
