@@ -761,6 +761,17 @@ running attempt instead of being ignored, and closing the chooser keeps the sess
 chooser lists every Smart Parks collar (manufacturer filter only, every device on iOS): the
 exact-name filter it used before matches nothing when macOS or iOS knows the collar by the
 cached "Zephyr" GATT name (see the iPhone section).
+Collars on firmware older than 7.2 (2026-11-30): the upload starts with one packet in flight
+instead of three, and the Debug log says so. Those firmwares restart the collar when a
+connection ends in a supervision timeout (`disconnected()` in `bt_con.c`, fixed in 7.2.0), so a
+link that cannot keep up with a pipelined upload cost a reboot as well. A RangerEdge 1.8 on
+6.14.1 in the field dropped the link within 5 s of every upload start, before it answered the
+first packet; the cause is not confirmed yet (see to-do.md). A value typed into "Packets in
+flight" in the Advanced card always wins. DFU lines in the Debug log carry the time to the
+millisecond, the first acknowledgement is logged with the time it took, progress is logged
+every percent up to 5 % and then every 5 %, and a connection lost during the upload logs how
+long after the start it happened and how many bytes the device had acknowledged.
+
 The firmware version named in the completion toast, the overlay and the "already installed"
 notice comes from the selected file's name (`...-v8.0.3.bin`), not from the MCUboot image
 header: OpenCollar builds leave the header version at 0.0.0, and the hash check already

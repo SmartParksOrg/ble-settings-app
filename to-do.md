@@ -323,6 +323,26 @@ compared it with a real receiver yet. Verify with a VHF tracking receiver next t
 3. On a phone, download all logs: the result overlay scrolls and OK can be tapped; check the
    GPS fix result and the import preview on a short (landscape) screen as well.
 
+## DFU from 6.14.1 disconnects at the start of the upload (reported 2026-11-30, retest pending)
+
+A user's RangerEdge 1.8 (firmware 6.14.1, battery 3.51 V) lost the connection every
+time within 5 s of "Upload begin", before the first chunk ack, with 3 packets in flight and
+MTU 240. The firmware side is the same as 8.0.x (NCS 2.2, identical partitions and MCUmgr
+config, internal secondary slot); 6.14.1 reboots on a supervision-timeout disconnect (fixed in
+7.2.0), and her status already showed a soft reset (reset 4) with 0 days uptime. Her Chrome
+was translating the page into Dutch. The app now uploads one packet at a time on firmware older
+than 7.2 and logs timestamps, the first ack and the moment of a lost connection. Ask her to:
+
+1. Turn page translation off, keep the phone within 1 m of the collar, and run the DFU again
+   (Packets in flight should read 1 by itself). If it still drops, also set the MTU to 120.
+2. Send the whole Debug log either way, plus phone model, OS and browser version. "First ack
+   after n s" tells whether the collar answered at all; "Connection lost ... n s after it
+   started" tells when it dropped.
+3. After a failed attempt, reconnect and send the log: reset `04` with uptime 0 in the status
+   line (`04F40E04...`) means the collar rebooted.
+4. Pipelined uploads (3 in flight) have not been confirmed on hardware either: run a full DFU on
+   SP051307 with 3 and with 1 packet in flight and note the times.
+
 ## DFU reconnect on Chrome for macOS, Actions import, LoRaWAN feature row (2026-11-12, hardware test pending)
 
 Tim reported that the automatic reconnect after a DFU does not work in Chrome on a Mac. Likely

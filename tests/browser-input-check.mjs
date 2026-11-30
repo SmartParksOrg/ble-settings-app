@@ -949,6 +949,32 @@ async function dfuList(tag) {
   check(`${tag} DFU list for a rangeredge 1.8 on 8.0: one recommended v8.0.3, older 8.0.1/7.x/6.x, one AirQ per release`, ranger.groups[0].options.length === 1 && /^v8\.0\.3 \(latest\) • rangeredge_nrf52840@1\.8\.0$/.test(ranger.groups[0].options[0]) && ranger.groups[1].options.every(o => /rangeredge_nrf52840@1\.8\.0$/.test(o)) && ranger.groups[2].options.every(o => /\(AirQ\)@1\.8\.0$/.test(o)) && /AirQ/.test(ranger.hint), ranger);
 
   const collar = await initWith({ deviceName: 'CE0001', fwVersion: '8.0', hwVersion: '1.5', fwType: 0, hwType: 8, updatedAt: Date.now() });
+  // Firmware before 7.2 reboots on a supervision timeout, so it uploads one packet at a time.
+  const windowValue = `document.getElementById('dfu-upload-window').value`;
+  const onEight = await evaluate(windowValue);
+  await initWith({ deviceName: 'SP000614', fwVersion: '6.14', hwVersion: '1.8', fwType: 5, hwType: 5, updatedAt: Date.now() });
+  const onSix = await evaluate(`({ value: ${windowValue}, logged: Array.from(document.querySelectorAll('#log .log-entry, .log-entry')).some(l => /Firmware v6\\.14 is older than 7\\.2: uploading one packet at a time\\./.test(l.textContent)) })`);
+  await initWith({ deviceName: 'SP051307', fwVersion: '8.0', hwVersion: '1.8', fwType: 0, hwType: 5, updatedAt: Date.now() });
+  const backOnEight = await evaluate(windowValue);
+  await evaluate(`(() => { const i = document.getElementById('dfu-upload-window'); i.value = '2'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await initWith({ deviceName: 'SP000614', fwVersion: '6.14', hwVersion: '1.8', fwType: 5, hwType: 5, updatedAt: Date.now() });
+  const typed = await evaluate(windowValue);
+  await evaluate(`(() => { const i = document.getElementById('dfu-upload-window'); delete i.dataset.userSet; i.value = '3'; return true; })()`);
+  // A link lost mid-upload says when, and whether the device had answered at all.
+  const lost = await evaluate(`(() => {
+    const s = DfuApp._reconnectTest.state; const cb = s.mcumgr._disconnectCallback; const lines = () => Array.from(document.querySelectorAll('#log .log-entry')).map(l => l.textContent);
+    Object.assign(s, { uploadInProgress: true, uploadStartedAt: Date.now() - 2300, uploadFirstAckAt: null, uploadAckedBytes: 0, uploadTotalBytes: 365734, awaitingReboot: false });
+    cb(); const early = lines().pop();
+    Object.assign(s, { uploadInProgress: true, uploadStartedAt: Date.now() - 9000, uploadFirstAckAt: Date.now() - 1000, uploadAckedBytes: 4096 });
+    cb(); const later = lines().filter(l => /Connection lost/.test(l)).pop();
+    return { early, later, inProgress: s.uploadInProgress };
+  })()`);
+  check(`${tag} DFU connection lost mid-upload: the log names the time since the start and the acknowledged bytes, with a timestamp`,
+    /^\[\d\d:\d\d:\d\d\.\d{3}\] DFU: Connection lost during the upload, 2\.3 s after it started, before the device acknowledged the first packet\.$/.test(lost.early)
+      && /9\.0 s after it started; the device had acknowledged 4096 of 365734 bytes\.$/.test(lost.later) && lost.inProgress === false, lost);
+  check(`${tag} DFU packets in flight: 3 on 8.0, 1 on 6.14 with a log line, 3 again on 8.0, a typed value is kept`,
+    onEight === '3' && onSix.value === '1' && onSix.logged && backOnEight === '3' && typed === '2', { onEight, onSix, backOnEight, typed });
+
   check(`${tag} DFU list for a collaredge: no AirQ group, hint says most collars need the latest`, collar.groups.length === 2 && !collar.groups.some(g => /AirQ/.test(g.label)) && collar.groups[0].options.length === 1 && /^v8\.0\.3 \(latest\) • collaredge_nrf52840@1\.5\.0$/.test(collar.groups[0].options[0]) && /Most collars need the latest firmware \(v8\.0\.3\)/.test(collar.hint) && !/AirQ/.test(collar.hint), collar);
 }
 // The MCUboot header of OpenCollar builds says 0.0.0, so the version people see after a DFU
@@ -967,7 +993,12 @@ async function dfuVersion(tag) {
     zeroShort: DfuApp.meaningfulVersion('0.0'),
     real: DfuApp.meaningfulVersion('8.0.3'),
     missing: DfuApp.meaningfulVersion(null),
+    pipeline: ['5.0.1', '6.14', '7.1.0', '7.2', '7.2.0', '8.0', '', null].map(v => DfuApp.defaultPipelineDepthFor(v)),
+    logTime: DfuApp.formatDfuLogTime(new Date(2026, 10, 30, 9, 5, 7, 42)),
   })`);
+  check(`${tag} DFU pipeline default: one packet below firmware 7.2, three from 7.2 on and when unknown`,
+    JSON.stringify(got.pipeline) === JSON.stringify([1, 1, 1, 3, 3, 3, 3, 3]), got.pipeline);
+  check(`${tag} DFU log time carries milliseconds`, got.logTime === '09:05:07.042', got.logTime);
   check(`${tag} DFU version: the file name yields the release version for every bundled naming shape`,
     got.standard === '8.0.3' && got.airq === '8.0.1' && got.migration === '5.0.1' && got.upper === '8.0.3' && got.suffixed === '8.0.1' && got.plain === null && got.empty === null, got);
   check(`${tag} DFU version: a 0.0.0 header version counts as unknown, a real one is kept`,

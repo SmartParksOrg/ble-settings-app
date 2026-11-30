@@ -220,10 +220,17 @@ function bindElements() {
   return elements;
 }
 
+// DFU lines carry the time to the millisecond, so a support log shows how long each step took
+// (a disconnect 2 s or 20 s after the upload started point to different causes).
+function formatDfuLogTime(date = new Date()) {
+  const pad = (value, width = 2) => String(value).padStart(width, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+}
+
 function logDfu(message, isError = false) {
   if (!elements || !elements.mainLog) return;
   const line = document.createElement('div');
-  line.textContent = `DFU: ${message}`;
+  line.textContent = `[${formatDfuLogTime()}] DFU: ${message}`;
   line.classList.add('log-entry');
   if (isError) {
     line.classList.add('error');
@@ -1536,6 +1543,36 @@ function formatDurationShort(seconds) {
   return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
 }
 
+function formatElapsedMs(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return 'an unknown time';
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+// Firmware before 7.2 restarts the collar when a connection ends in a supervision timeout
+// (`disconnected()` in bt_con.c, fixed in 7.2.0), so a link that cannot keep up with three
+// packets in flight costs a reboot as well. Those collars start with one packet in flight;
+// a value typed into "Packets in flight" always wins.
+const PIPELINE_SAFE_BELOW_FW = '7.2';
+const PIPELINE_DEFAULT = 3;
+const PIPELINE_OLD_FIRMWARE = 1;
+
+function defaultPipelineDepthFor(fwVersion) {
+  const version = normalizeVersionString(fwVersion || '');
+  if (!version) return PIPELINE_DEFAULT;
+  return versionCompare(version, PIPELINE_SAFE_BELOW_FW) < 0 ? PIPELINE_OLD_FIRMWARE : PIPELINE_DEFAULT;
+}
+
+function applyFirmwarePipelineDefault() {
+  const input = elements && elements.uploadWindow;
+  if (!input || input.dataset.userSet === 'true') return;
+  const depth = defaultPipelineDepthFor(dfuState.deviceInfo && dfuState.deviceInfo.fwVersion);
+  if (String(depth) === input.value) return;
+  input.value = String(depth);
+  if (depth === PIPELINE_OLD_FIRMWARE) {
+    logDfu(`Firmware v${dfuState.deviceInfo.fwVersion} is older than ${PIPELINE_SAFE_BELOW_FW}: uploading one packet at a time.`);
+  }
+}
+
 function buildUploadProgressText(percentage) {
   const parts = [`Upload progress: ${percentage}%`];
   const { uploadStartedAt, uploadAckedBytes, uploadTotalBytes } = dfuState;
@@ -1740,6 +1777,7 @@ function hydrateDeviceInfo() {
     fwTypeLabel: decodeFwTypeLabel(info.fwType),
   };
   renderDeviceInfo(dfuState.deviceInfo);
+  applyFirmwarePipelineDefault();
   applyBundledFilter();
 }
 
@@ -1952,6 +1990,13 @@ function setupMcuManager() {
   dfuState.mcumgr.onDisconnect((error) => {
     dfuState.connected = false;
     dfuState.connecting = false;
+    if (dfuState.uploadInProgress && dfuState.uploadStartedAt) {
+      const elapsed = formatElapsedMs(Date.now() - dfuState.uploadStartedAt);
+      const acked = dfuState.uploadAckedBytes || 0;
+      logDfu(dfuState.uploadFirstAckAt
+        ? `Connection lost during the upload, ${elapsed} after it started; the device had acknowledged ${acked} of ${dfuState.uploadTotalBytes} bytes.`
+        : `Connection lost during the upload, ${elapsed} after it started, before the device acknowledged the first packet.`, true);
+    }
     dfuState.uploadInProgress = false;
     const message = error ? `Disconnected: ${error.message || error}` : 'Disconnected';
     updateConnectionStatus(message, 'error');
@@ -1980,7 +2025,10 @@ function setupMcuManager() {
     if (timeoutAdjusted && Number.isFinite(newTimeout)) {
       logDfu(`Timeout adjusted to ${newTimeout}ms at ${safePercentage}%`);
     }
-    if (lastLoggedProgress === null || safePercentage - lastLoggedProgress >= 5 || safePercentage === 100) {
+    // Every percent of the first five, then every five: a link that drops early shows how far
+    // it got.
+    const step = safePercentage <= 5 ? 1 : 5;
+    if (lastLoggedProgress === null || safePercentage - lastLoggedProgress >= step || safePercentage === 100) {
       logDfu(`Upload progress ${safePercentage}%`);
       lastLoggedProgress = safePercentage;
     }
@@ -2042,7 +2090,12 @@ function setupMcuManager() {
       }
       updateUploadStatus('ack', 'completed', `${off.toLocaleString()} bytes`);
       const now = Date.now();
-      if (off - lastChunkAckOffset >= 65536 || now - lastChunkAckLogAt >= 1500) {
+      if (!dfuState.uploadFirstAckAt && dfuState.uploadStartedAt) {
+        dfuState.uploadFirstAckAt = now;
+        logDfu(`First ack after ${formatElapsedMs(now - dfuState.uploadStartedAt)} (offset=${off}).`);
+        lastChunkAckLogAt = now;
+        lastChunkAckOffset = off;
+      } else if (off - lastChunkAckOffset >= 65536 || now - lastChunkAckLogAt >= 1500) {
         logDfu(`Chunk ack offset=${off}`);
         lastChunkAckLogAt = now;
         lastChunkAckOffset = off;
@@ -2893,6 +2946,9 @@ async function startUpload() {
   logDfu(`Image info: version=${imageVersion} (header ${headerVersion}), hash=${imageHash || 'unknown'}`);
   dfuState.uploadInProgress = true;
   dfuState.uploadStartedAt = Date.now();
+  dfuState.uploadFirstAckAt = null;
+  lastChunkAckLogAt = 0;
+  lastChunkAckOffset = 0;
   dfuState.uploadTotalBytes = dfuState.fileData.byteLength;
   dfuState.uploadAckedBytes = 0;
   updateUploadButtons();
@@ -2945,6 +3001,11 @@ function attachHandlers() {
       if (dfuState.connected) {
         evaluateSelectedFirmwarePresence();
       }
+    });
+  }
+  if (elements.uploadWindow) {
+    elements.uploadWindow.addEventListener('input', () => {
+      elements.uploadWindow.dataset.userSet = 'true';
     });
   }
   if (elements.disconnectButton) {
@@ -3146,6 +3207,8 @@ window.DfuApp = {
   // Pure helpers, exposed for tests/browser-input-check.mjs.
   firmwareVersionFromFileName,
   meaningfulVersion,
+  defaultPipelineDepthFor,
+  formatDfuLogTime,
   // Reconnect internals, exposed for the harness's post-DFU reconnect scenario only.
   _reconnectTest: { state: dfuState, attachWithTimeout, startAutoReconnect },
 };
