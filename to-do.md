@@ -332,6 +332,26 @@ compared it with a real receiver yet. Verify with a VHF tracking receiver next t
 3. On a phone, download all logs: the result overlay scrolls and OK can be tapped; check the
    GPS fix result and the import preview on a short (landscape) screen as well.
 
+## Log download speed (2026-12-04, hardware test pending)
+
+Tim saw large log downloads slow down as they went on. The firmware sends at a fixed pace (one
+packet, then 100 ms of sleep), so the app was the likely cause: its IndexedDB mirror copied the
+whole capture every 25 packets and every packet added two Debug log lines. Both are gone, and
+the Debug log now writes a speed line every 10 s (see README, Raw log downloads). Verify on
+SP051307 with a full flash, on a phone, with the Debug log open:
+
+1. Download all logs: the speed in the overlay stays about the same from start to end, and the
+   "app ... ms per packet" in the summary lines stays small and does not grow.
+2. Download all messages of one rare type: the speed dips while the collar skips other types
+   ("no data for n s" lines) and comes back; the app time stays small.
+3. Close the tab mid-download and reopen: "Interrupted log download found" offers the packets
+   received so far, and the saved file has them all in order.
+
+Question for the firmware team: the 100 ms sleep after every packet caps a Bluetooth download at
+about 2.4 KB/s (10,000 packets take at least 17 minutes). The Bluetooth thread already waits for
+free buffers (`bt_nus_send`), so for a Bluetooth reader the sleep could be much shorter or gone.
+Is it there for a reason (watchdog, other threads, flash wear)?
+
 ## DFU from 6.14.1 disconnects at the start of the upload (reported 2026-11-30, retest pending)
 
 A user's RangerEdge 1.8 (firmware 6.14.1, battery 3.51 V) lost the connection every

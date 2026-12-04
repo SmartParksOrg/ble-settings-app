@@ -738,6 +738,28 @@ on the next visit the app offers to save or discard an interrupted capture it fi
 device keeps all logs until "Erase all logs" is used, so Retry downloads the full set again from
 the start. The last record in a partial file may be cut mid-message.
 
+Download speed (2026-12-04). Nothing about the speed is negotiated while a download runs. The
+firmware (6.x to 8.x, `flash_interface.c`) packs records into one Bluetooth packet of up to about
+244 bytes, hands it to the Bluetooth thread and sleeps 100 ms (`THREAD_CONNECTED_SLEEP`) before
+it reads the next, without waiting for the app; it sends at most about 2.4 KB/s, far below what
+the link carries. A download of one message type is slower in stretches, because the collar
+still reads every stored record and skips the other types without sending anything. Web
+Bluetooth gives the page no say over the connection interval or PHY, and the firmware asks for
+no connection parameters, so the phone chooses them.
+
+The app used to slow itself down as a download grew: the IndexedDB mirror copied the whole
+capture every 25 packets, and every packet added two lines to the Debug log. Since 2026-12-04
+the mirror stores only the lines received since its last write (the record under `current`
+describes the capture, the lines sit in chunks keyed by the index of their first line;
+`readPersistedFlashLogCapture` joins them and still reads a record of the older format), the
+Debug log gets no line per packet, and the progress is redrawn at most five times a second. The
+overlay shows the speed over the last 10 seconds next to the count ("Received 1200 messages ·
+2.3 KB/s"), and the completion report the average. The Debug log records when the first packet
+came, every pause of 2 s or more, and every 10 s the packets and bytes per second of that
+stretch, the longest pause and the time the app spent per packet. A slow stretch with a low app
+time is the collar; a high app time means the page is falling behind. Harness scenario
+`flashLogStream`.
+
 ## DFU flow
 
 DFU runs over MCUmgr SMP on the same GATT connection as the settings UART. Selecting a

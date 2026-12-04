@@ -2559,7 +2559,11 @@
     }
 
     // Partial log capture is mirrored to IndexedDB while it runs, so the packets
-    // received before a dropped connection, a crash or a reload are not lost.
+    // received before a dropped connection, a crash or a reload are not lost. The store holds
+    // the capture's description under FLASH_LOG_RECORD_KEY and its lines in chunks keyed by the
+    // index of their first line; each write adds only the lines received since the last one.
+    // (Until 2026-12-04 every write copied the whole capture, so the work per packet grew with
+    // the download.) A record from before then carries its lines itself and still reads.
     const FLASH_LOG_DB_NAME = 'ble-settings-app';
     const FLASH_LOG_STORE = 'flash-log-capture';
     const FLASH_LOG_RECORD_KEY = 'current';
@@ -2596,35 +2600,53 @@
       }));
     }
 
-    function flashLogSnapshot(complete) {
+    function flashLogCaptureDescription(capture, complete) {
       return {
-        deviceName: flashLogState.deviceName,
-        logTypeLabel: flashLogState.logTypeLabel,
-        requestMode: flashLogState.requestMode,
-        requestedPort: flashLogState.requestedPort,
-        expectedTotal: flashLogState.expectedTotal,
-        startedAt: flashLogState.startedAt ? flashLogState.startedAt.toISOString() : new Date().toISOString(),
+        deviceName: capture.deviceName,
+        logTypeLabel: capture.logTypeLabel,
+        requestMode: capture.requestMode,
+        requestedPort: capture.requestedPort,
+        expectedTotal: capture.expectedTotal,
+        startedAt: capture.startedAt ? capture.startedAt.toISOString() : new Date().toISOString(),
         savedAt: new Date().toISOString(),
-        decodedMessages: flashLogState.decodedMessages,
-        lines: flashLogState.lines.slice(),
+        decodedMessages: capture.decodedMessages,
+        lineCount: capture.lines.length,
         complete: Boolean(complete)
       };
     }
 
+    function flashLogSnapshot(complete) {
+      return { ...flashLogCaptureDescription(flashLogState, complete), lines: flashLogState.lines.slice() };
+    }
+
     function persistFlashLogCapture(force = false) {
-      if (!flashLogState.lines.length) {
+      const capture = flashLogState;
+      const unsaved = capture.lines.length - (capture.persistedLines || 0);
+      if (unsaved <= 0) {
         return;
       }
-      if (!force && flashLogState.lines.length % FLASH_LOG_PERSIST_EVERY !== 0) {
-        return;
-      }
-      if (flashLogPersistPending && !force) {
+      if (!force && (unsaved < FLASH_LOG_PERSIST_EVERY || flashLogPersistPending)) {
         return;
       }
       flashLogPersistPending = true;
-      const snapshot = flashLogSnapshot(false);
       flashLogPersistQueue = flashLogPersistQueue
-        .then(() => flashLogDbRequest('readwrite', store => store.put(snapshot, FLASH_LOG_RECORD_KEY)))
+        .then(() => {
+          // A new capture may have started (and cleared the store) while this write waited.
+          if (capture !== flashLogState) {
+            return;
+          }
+          const from = capture.persistedLines || 0;
+          const to = capture.lines.length;
+          if (to <= from) {
+            return;
+          }
+          const chunk = { start: from, lines: capture.lines.slice(from, to) };
+          const description = flashLogCaptureDescription(capture, false);
+          return flashLogDbRequest('readwrite', store => {
+            store.put(chunk, from);
+            return store.put(description, FLASH_LOG_RECORD_KEY);
+          }).then(() => { capture.persistedLines = to; });
+        })
         .catch(error => console.warn('Failed to persist partial flash log', error))
         .then(() => { flashLogPersistPending = false; });
       return flashLogPersistQueue;
@@ -2632,13 +2654,44 @@
 
     function clearPersistedFlashLogCapture() {
       flashLogPersistQueue = flashLogPersistQueue
-        .then(() => flashLogDbRequest('readwrite', store => store.delete(FLASH_LOG_RECORD_KEY)))
+        .then(() => flashLogDbRequest('readwrite', store => store.clear()))
         .catch(error => console.warn('Failed to clear persisted flash log', error));
       return flashLogPersistQueue;
     }
 
+    // The stored capture with its lines put back together, or null. Chunks are read in key
+    // order and stop at the first gap, so a chunk whose write never completed costs only the
+    // lines after it.
     function readPersistedFlashLogCapture() {
-      return flashLogDbRequest('readonly', store => store.get(FLASH_LOG_RECORD_KEY)).catch(() => null);
+      return openFlashLogDb().then(db => new Promise((resolve, reject) => {
+        const tx = db.transaction(FLASH_LOG_STORE, 'readonly');
+        const store = tx.objectStore(FLASH_LOG_STORE);
+        const descriptionRequest = store.get(FLASH_LOG_RECORD_KEY);
+        const chunksRequest = store.getAll(IDBKeyRange.bound(0, Infinity));
+        tx.oncomplete = () => {
+          db.close();
+          const description = descriptionRequest.result;
+          if (!description) {
+            resolve(null);
+            return;
+          }
+          if (Array.isArray(description.lines)) {
+            resolve(description);
+            return;
+          }
+          const lines = [];
+          for (const chunk of chunksRequest.result || []) {
+            if (!chunk || chunk.start !== lines.length || !Array.isArray(chunk.lines)) {
+              break;
+            }
+            for (const line of chunk.lines) {
+              lines.push(line);
+            }
+          }
+          resolve({ ...description, lines });
+        };
+        tx.onerror = () => { db.close(); reject(tx.error || new Error('IndexedDB transaction failed')); };
+      })).catch(() => null);
     }
 
     // A download on Chrome/Edge; on iOS the share sheet (from a tap) or a copy dialog.
@@ -2760,7 +2813,10 @@
         .map(([port, count]) => `<li><span>${escapeHtml(nameOfPort[port] || `port ${port}`)}</span><span>${count}</span></li>`)
         .join('');
       const size = stats.bytes >= 10240 ? `${(stats.bytes / 1024).toFixed(1)} KB` : `${stats.bytes} bytes`;
-      return `<div class="flash-log-report">${lines.map(line => `<div>${escapeHtml(line)}</div>`).join('')}${byType ? `<div class="flash-log-report-heading">What ${one ? 'it is' : 'they are'}</div><ul class="flash-log-report-types">${byType}</ul>` : ''}<div class="flash-log-report-meta">${escapeHtml(`${size} in ${stats.packets} Bluetooth packet${stats.packets === 1 ? '' : 's'}`)}</div></div>`;
+      const transfer = flashLogState.transfer;
+      const streamMs = transfer && transfer.firstPacketAt !== null ? transfer.lastPacketAt - transfer.firstPacketAt : 0;
+      const speed = streamMs >= 5000 ? `, ${formatTransferRate(stats.bytes / (streamMs / 1000))} on average` : '';
+      return `<div class="flash-log-report">${lines.map(line => `<div>${escapeHtml(line)}</div>`).join('')}${byType ? `<div class="flash-log-report-heading">What ${one ? 'it is' : 'they are'}</div><ul class="flash-log-report-types">${byType}</ul>` : ''}<div class="flash-log-report-meta">${escapeHtml(`${size} in ${stats.packets} Bluetooth packet${stats.packets === 1 ? '' : 's'}${speed}`)}</div></div>`;
     }
 
     function showFlashLogSuccess(filename) {
@@ -2846,6 +2902,9 @@
 
     function showFlashLogFailure(reason = 'Log download stopped prematurely.') {
       clearFlashLogInactivityTimeout();
+      if (flashLogState.active) {
+        endFlashLogTransfer();
+      }
       // A Bluetooth transfer keeps streaming after the app stops collecting, and the device
       // marks every record whose notification completed as delivered, whether the app kept it
       // or not (on 2026-11-06 an aborted run consumed the whole backlog that way). So a
@@ -2910,7 +2969,7 @@
       eraseBtn.classList.add('hidden');
       okBtn.classList.add('hidden');
       setFlashLogOverlayVisible(true);
-      log(`Flash log download interrupted: ${reason} (${received} messages received)`, true);
+      log(`Flash log download interrupted: ${reason} (${received} messages received${describeFlashLogAverage()})`, true);
     }
 
     function startFlashLogCapture({ logTypeLabel = 'all', requestMode = 'all', requestedPort = 0, typeLabel = null, expectedTotal = null } = {}) {
@@ -2919,10 +2978,12 @@
       flashLogState = {
         active: true,
         lines: [],
+        persistedLines: 0,
         buffer: '',
         frameBuffer: new Uint8Array(0),
         decodedMessages: 0,
         stats: { records: 0, packets: 0, bytes: 0, byPort: new Map(), oldest: null, newest: null, deviceConfirmed: null },
+        transfer: newFlashLogTransfer(),
         busyRetries: 0,
         startedAt: new Date(),
         deviceName: getCollarDisplayName(),
@@ -3563,7 +3624,8 @@
       // Not called from a tap, so on iOS this opens the copy/share dialog instead of a download.
       saveTextFile(filename, contents, { gesture: false });
 
-      log(`Flash log download complete (${lines.length} lines). File: ${filename}${reason ? ` (${reason})` : ''}`);
+      endFlashLogTransfer();
+      log(`Flash log download complete (${lines.length} lines${describeFlashLogAverage()}). File: ${filename}${reason ? ` (${reason})` : ''}`);
       flashLogState.active = false;
       clearPersistedFlashLogCapture();
       showFlashLogSuccess(filename);
@@ -3577,10 +3639,152 @@
       return btoa(binary);
     }
 
+    // A log download is many packets (a full flash is tens of thousands), so it keeps the Debug
+    // log short: no line per packet (the file has them all), but a line when the first packet
+    // arrives, one every FLASH_LOG_SUMMARY_MS with the speed over that stretch, and one for every
+    // pause of FLASH_LOG_GAP_NOTE_MS or longer. The firmware sends one packet, then sleeps 100 ms
+    // (THREAD_CONNECTED_SLEEP, flash_interface.c) without waiting for the app, so its pace is
+    // even; a slower stretch is either the collar skipping records of other types (a download of
+    // one type) or this page falling behind, which the time the app spent per packet tells apart.
+    const FLASH_LOG_SUMMARY_MS = 10000;
+    const FLASH_LOG_GAP_NOTE_MS = 2000;
+    const FLASH_LOG_PROGRESS_MS = 200;
+
+    function newFlashLogTransfer() {
+      return {
+        firstPacketAt: null,
+        lastPacketAt: null,
+        recent: [],
+        recentBytes: 0,
+        period: { startedAt: null, packets: 0, bytes: 0, maxGap: 0, workMs: 0 },
+        progressTimer: null,
+        lastProgressAt: 0
+      };
+    }
+
+    function formatTransferRate(bytesPerSecond) {
+      return `${(bytesPerSecond / 1024).toFixed(1)} KB/s`;
+    }
+
+    // Bytes per second over the last FLASH_LOG_SUMMARY_MS, or null in the first two seconds.
+    function currentFlashLogRate(transfer, now) {
+      if (!transfer.firstPacketAt || now - transfer.firstPacketAt < 2000) {
+        return null;
+      }
+      const span = Math.min(FLASH_LOG_SUMMARY_MS, now - transfer.firstPacketAt);
+      return transfer.recentBytes / (span / 1000);
+    }
+
+    function recordFlashLogPacket(transfer, bytes, now) {
+      const period = transfer.period;
+      if (transfer.lastPacketAt === null) {
+        transfer.firstPacketAt = now;
+        period.startedAt = now;
+        const wait = flashLogState.startedAt ? (Date.now() - flashLogState.startedAt.getTime()) / 1000 : 0;
+        log(`Flash log: first packet ${wait.toFixed(1)} s after the request.`);
+      } else {
+        const gap = now - transfer.lastPacketAt;
+        period.maxGap = Math.max(period.maxGap, gap);
+        if (gap >= FLASH_LOG_GAP_NOTE_MS) {
+          log(`Flash log: no data for ${(gap / 1000).toFixed(1)} s before packet ${flashLogState.lines.length}.`);
+        }
+      }
+      transfer.lastPacketAt = now;
+      transfer.recent.push({ at: now, bytes });
+      transfer.recentBytes += bytes;
+      while (transfer.recent.length && transfer.recent[0].at <= now - FLASH_LOG_SUMMARY_MS) {
+        transfer.recentBytes -= transfer.recent.shift().bytes;
+      }
+      period.packets += 1;
+      period.bytes += bytes;
+    }
+
+    function logFlashLogTransferSummary(transfer, now) {
+      const period = transfer.period;
+      if (!period.packets || period.startedAt === null) {
+        return;
+      }
+      const seconds = Math.max(0.001, (now - period.startedAt) / 1000);
+      const stats = flashLogState.stats;
+      const total = stats ? `${stats.packets} packets, ${(stats.bytes / 1024).toFixed(1)} KB so far` : `${flashLogState.lines.length} packets so far`;
+      log(`Flash log: ${total}; last ${Math.round(seconds)} s: ${(period.packets / seconds).toFixed(1)} packets/s, ${formatTransferRate(period.bytes / seconds)}, longest pause ${Math.round(period.maxGap)} ms, app ${(period.workMs / period.packets).toFixed(1)} ms per packet.`);
+      transfer.period = { startedAt: now, packets: 0, bytes: 0, maxGap: 0, workMs: 0 };
+    }
+
+    // The last stretch's summary line, and no progress redraw after the download ended.
+    function endFlashLogTransfer() {
+      const transfer = flashLogState.transfer;
+      if (!transfer) {
+        return;
+      }
+      clearTimeout(transfer.progressTimer);
+      transfer.progressTimer = null;
+      logFlashLogTransferSummary(transfer, performance.now());
+    }
+
+    // ", 2.3 KB/s on average from the first packet" for the Debug log, or nothing.
+    function describeFlashLogAverage() {
+      const transfer = flashLogState.transfer;
+      const stats = flashLogState.stats;
+      if (!transfer || !stats || transfer.firstPacketAt === null || transfer.lastPacketAt <= transfer.firstPacketAt) {
+        return '';
+      }
+      const seconds = (transfer.lastPacketAt - transfer.firstPacketAt) / 1000;
+      return `, ${(stats.bytes / 1024).toFixed(1)} KB in ${seconds.toFixed(0)} s from the first packet to the last, ${formatTransferRate(stats.bytes / seconds)} on average`;
+    }
+
+    function renderFlashLogProgress() {
+      const transfer = flashLogState.transfer;
+      if (transfer) {
+        transfer.lastProgressAt = performance.now();
+      }
+      const receivedCount = flashLogState.decodedMessages > 0
+        ? flashLogState.decodedMessages
+        : flashLogState.lines.length;
+      const rate = transfer ? currentFlashLogRate(transfer, performance.now()) : null;
+      const speed = rate === null ? '' : ` · ${formatTransferRate(rate)}`;
+      const hasTotal = Number.isFinite(flashLogState.expectedTotal) && flashLogState.expectedTotal > 0;
+      const detail = hasTotal
+        ? `Received ${receivedCount}/${flashLogState.expectedTotal} messages (${Math.min(100, Math.round((receivedCount / flashLogState.expectedTotal) * 100))}%)${speed}`
+        : `Received ${receivedCount} messages${speed}`;
+      setFlashLogProgress({
+        title: `Downloading logs (${flashLogState.logTypeLabel})...`,
+        detail,
+        received: receivedCount,
+        total: flashLogState.expectedTotal,
+        knownTotal: hasTotal
+      });
+    }
+
+    // At most one redraw per FLASH_LOG_PROGRESS_MS, and always one after the last packet.
+    function scheduleFlashLogProgress() {
+      const capture = flashLogState;
+      const transfer = capture.transfer;
+      if (!transfer) {
+        renderFlashLogProgress();
+        return;
+      }
+      if (transfer.progressTimer) {
+        return;
+      }
+      const wait = FLASH_LOG_PROGRESS_MS - (performance.now() - transfer.lastProgressAt);
+      if (wait <= 0) {
+        renderFlashLogProgress();
+        return;
+      }
+      transfer.progressTimer = setTimeout(() => {
+        transfer.progressTimer = null;
+        if (capture === flashLogState && capture.active) {
+          renderFlashLogProgress();
+        }
+      }, wait);
+    }
+
     function handleFlashLogChunk(data) {
       if (!flashLogState.active) {
         return;
       }
+      const workStartedAt = performance.now();
       flashLogState.polls = 0;
       scheduleFlashLogInactivityTimeout();
       let payloadLength = data.length >= 3 ? data[2] : 0;
@@ -3621,23 +3825,18 @@
         }
       }
 
-      const receivedCount = flashLogState.decodedMessages > 0
-        ? flashLogState.decodedMessages
-        : flashLogState.lines.length;
-      const elapsedSeconds = Math.max(1, Math.round((Date.now() - flashLogState.startedAt.getTime()) / 1000));
-      const rate = (receivedCount / elapsedSeconds).toFixed(1);
-      const hasTotal = Number.isFinite(flashLogState.expectedTotal) && flashLogState.expectedTotal > 0;
-      const detail = hasTotal
-        ? `Received ${receivedCount}/${flashLogState.expectedTotal} messages (${Math.min(100, Math.round((receivedCount / flashLogState.expectedTotal) * 100))}%)`
-        : `Received ${receivedCount} messages (${rate}/s)`;
-      setFlashLogProgress({
-        title: `Downloading logs (${flashLogState.logTypeLabel})...`,
-        detail,
-        received: receivedCount,
-        total: flashLogState.expectedTotal,
-        knownTotal: hasTotal
-      });
-      log(`Flash log: ${base64Line}`);
+      const transfer = flashLogState.transfer;
+      if (transfer) {
+        recordFlashLogPacket(transfer, payload.length, workStartedAt);
+      }
+      scheduleFlashLogProgress();
+      if (transfer) {
+        const now = performance.now();
+        transfer.period.workMs += now - workStartedAt;
+        if (now - transfer.period.startedAt >= FLASH_LOG_SUMMARY_MS) {
+          logFlashLogTransferSummary(transfer, now);
+        }
+      }
     }
 
     async function loadSelectedSettings() {
@@ -8780,10 +8979,14 @@
     async function handleNotifications(event) {
       const value = event.target.value;
       const data = new Uint8Array(value.buffer);
-
-      log(`Raw data received: ${bytesToHex(data)}`);
-
       const port = data[0];
+      const flashLogPort = settingsData && settingsData.ports ? settingsData.ports.port_flash_log : null;
+
+      // Log download packets go to the file, not one by one to the Debug log (see
+      // handleFlashLogChunk); everything else is logged as it arrives.
+      if (!(flashLogState.active && flashLogPort && port === flashLogPort)) {
+        log(`Raw data received: ${bytesToHex(data)}`);
+      }
       try {
         if (tryHandleTrackResponse(data)) {
           return;
@@ -8800,7 +9003,6 @@
         if (tryHandleLp0OffloadReply(data)) {
           return;
         }
-        const flashLogPort = settingsData && settingsData.ports ? settingsData.ports.port_flash_log : null;
         if (flashLogPort && port === flashLogPort) {
           handleFlashLogChunk(data);
           return;
@@ -9287,6 +9489,7 @@
           log(`Asked the device to cancel transfer job ${flashLogState.jobId}.`);
         }
         clearFlashLogInactivityTimeout();
+        endFlashLogTransfer();
         flashLogState.active = false;
         log('Flash log download cancelled by user.');
       }

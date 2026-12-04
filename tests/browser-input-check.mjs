@@ -1181,7 +1181,7 @@ async function newLogsDownload(tag) {
   await evaluate(`handleNotifications({ target: { value: new DataView(new Uint8Array(${J(startReply(9, 4, -119, 0))}).buffer) } })`);
   await evaluate(`handleNotifications({ target: { value: new DataView(new Uint8Array([29, 4, 0xF4, 14, 0, 0, 0, 0, 100, 0, 128, 3, 128, 128, 128, 0x18, 0x80, 0x55, 1, 0, 0, 0]).buffer) } })`);
   await evaluate(`handleNotifications({ target: { value: new DataView(new Uint8Array([29, 18, 0x97, 4, 1, 2, 3, 4, 2, 0, 0, 0]).buffer) } })`);
-  await sleep(100);
+  await sleep(300); // progress is redrawn at most every 200 ms
   const streaming = await overlay();
   check(`${tag} new logs: the download sends 20 CF 03 03 02 00 and shows the records as they arrive`, started.writes.some(w => JSON.stringify(w) === JSON.stringify([0x20, 0xCF, 3, 3, 2, 0])) && !started.hidden && /Downloading logs \(new\)/.test(started.title) && /Received 2 messages/.test(streaming.detail), { started, streaming });
   await sleep(3300);
@@ -1248,6 +1248,51 @@ async function newLogsDownload(tag) {
 // The DFU page shows only the header, the DFU cards and the firmware notes. The cards are hidden
 // by structure (every other body-level page section), so a new card can never slip onto the DFU
 // page again; the LP0 offload card did once because the old id list did not name it.
+// A log download streams thousands of packets. The Debug log gets no line per packet but a first
+// packet line, a line per pause of 2 s or more and speed summaries; the overlay shows the speed;
+// the IndexedDB mirror is written in chunks that read back as the whole capture, and a record in
+// the format of before 2026-12-04 (lines in the record itself) still reads.
+async function flashLogStream(tag) {
+  await evaluate(FAKE_DEVICE);
+  await evaluate(SAVE_PROBE);
+  await evaluate(`(() => { document.body.classList.add('connected'); document.getElementById('log').innerHTML = '';
+    window.__packet = n => { const b = new Uint8Array(1 + 3 * 27); b[0] = 29; for (let r = 0; r < 3; r += 1) { const o = 1 + r * 27; b[o] = 1; b[o + 1] = 1; b[o + 2] = 20;
+      for (let k = 0; k < 20; k += 1) b[o + 3 + k] = (n + k) & 255; const ts = 1700000000 + n * 3 + r; b[o + 23] = ts & 255; b[o + 24] = (ts >> 8) & 255; b[o + 25] = (ts >> 16) & 255; b[o + 26] = (ts >>> 24) & 255; } return b; };
+    window.__stream = (from, to, ms) => new Promise(resolve => { let n = from; const id = setInterval(() => {
+      handleNotifications({ target: { value: new DataView(window.__packet(n).buffer) } }); n += 1; if (n > to) { clearInterval(id); resolve(true); } }, ms); });
+    startFlashLogCapture({ logTypeLabel: 'all', requestMode: 'all', requestedPort: 0 }); return true; })()`);
+  await evaluate(`window.__stream(1, 50, 50)`);
+  await sleep(300);
+  const streaming = await evaluate(`({ detail: document.getElementById('flash-log-overlay-progress-text').textContent, lines: flashLogState.lines.length })`);
+  check(`${tag} log stream: the overlay shows the count and the current speed`, /^Received 150 messages · \d+\.\d KB\/s$/.test(streaming.detail) && streaming.lines === 50, streaming);
+  await sleep(2200);
+  await evaluate(`window.__stream(51, 60, 50)`);
+  await evaluate(`flashLogPersistQueue.then(() => true)`);
+  const stored = await evaluate(`readPersistedFlashLogCapture().then(s => ({ count: s && s.lines.length, same: Boolean(s) && s.lines.join('|') === flashLogState.lines.slice(0, 50).join('|'), lineCount: s && s.lineCount }))`);
+  const keys = await evaluate(`openFlashLogDb().then(db => new Promise(r => { const q = db.transaction('flash-log-capture').objectStore('flash-log-capture').getAllKeys(); q.onsuccess = () => { db.close(); r(q.result); }; }))`);
+  check(`${tag} log stream: the IndexedDB mirror is written in chunks of new lines and reads back as the whole capture`, stored.same && stored.count === 50 && keys.filter(k => typeof k === 'number').length === 2 && keys.includes('current'), { stored, keys });
+  await evaluate(`(() => { showFlashLogFailure('Test stop.'); return true; })()`);
+  await evaluate(`flashLogPersistQueue.then(() => true)`);
+  await sleep(300);
+  const after = await evaluate(`(() => { const entries = Array.from(document.querySelectorAll('#log .log-entry')).map(e => e.textContent.replace(/^\\[[^\\]]*\\] /, ''));
+    return { entries, title: document.getElementById('flash-log-overlay-title').textContent }; })()`);
+  const recovered = await evaluate(`readPersistedFlashLogCapture().then(s => s && s.lines.length)`);
+  const e = after.entries;
+  check(`${tag} log stream: no Debug log line per packet; first packet, the pause, a speed summary and the average are logged`,
+    !e.some(t => /^Raw data received: 1D/i.test(t)) && !e.some(t => /^Flash log: [A-Za-z0-9+/=]{20,}$/.test(t))
+    && e.some(t => /^Flash log: first packet \d+\.\d s after the request\.$/.test(t))
+    && e.some(t => /^Flash log: no data for [2-4]\.\d s before packet 51\.$/.test(t))
+    && e.some(t => /^Flash log: 60 packets, [\d.]+ KB so far; last \d+ s: [\d.]+ packets\/s, [\d.]+ KB\/s, longest pause \d+ ms, app [\d.]+ ms per packet\.$/.test(t))
+    && e.some(t => /^Flash log download interrupted: Test stop\. \(180 messages received, [\d.]+ KB in \d+ s from the first packet to the last, [\d.]+ KB\/s on average\)$/.test(t))
+    && after.title === 'Log download interrupted' && recovered === 60, { entries: e, title: after.title, recovered });
+  // A capture stored by an older version of the app keeps its lines in the record itself.
+  await evaluate(`(() => { document.getElementById('flash-log-cancel').click(); return true; })()`);
+  await evaluate(`flashLogPersistQueue.then(() => flashLogDbRequest('readwrite', store => store.put({ deviceName: 'SP05OLD', logTypeLabel: 'all', decodedMessages: 2, lines: ['AQID', 'BAUG'], complete: false }, 'current'))).then(() => true)`);
+  const old = await evaluate(`readPersistedFlashLogCapture().then(s => s && s.lines)`);
+  await evaluate(`clearPersistedFlashLogCapture().then(() => true)`);
+  check(`${tag} log stream: a stored capture from before the chunked format still reads`, JSON.stringify(old) === JSON.stringify(['AQID', 'BAUG']), old);
+}
+
 async function dfuPage(tag) {
   await evaluate(`loadSettings('settings/settings-v8.2.0.json').then(() => { lastStatusInfo = { ver_fw_major: 8, ver_fw_minor: 1, fwVersion: '8.1', hwVersion: '1.8', fwType: 0, hwType: 5 };
     displaySettings(); settingsDraft.reset(); mountSettingsPanels(); renderLp0Section(); renderFeatures(); return true; })`);
@@ -1381,7 +1426,7 @@ try {
   for (const page of (process.env.ONLY ? [`/${process.env.ONLY}.html`] : ['/composer.html', '/index.html'])) {
     const tag = `[${page.slice(1, -5)} ${ios ? 'ios' : mobile ? 'mobile' : 'desktop'}]`;
     const scenarios = [fixInterval, nightInterval, minSatellites, coordinate, utcHour, listInterval, exportPath, vhfPreview, gpsViews];
-    if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, importBleAdv, bleAdvOff, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, dfuPage, offlineCache);
+    if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, importBleAdv, bleAdvOff, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, flashLogStream, dfuPage, offlineCache);
     for (const scenario of scenarios.filter(f => !process.env.SCENARIO || process.env.SCENARIO.split(',').includes(f.name))) {
       await loadPage(page);
       try { await scenario(tag, page); } catch (error) { check(`${tag} ${scenario.name}`, false, { error: error.message }); }
