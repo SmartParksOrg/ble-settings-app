@@ -78,7 +78,7 @@ const dfuCheckMessages = {
   [DfuFileCheckResult.ok]: 'DFU file looks good for this device.',
   [DfuFileCheckResult.warnOlderFirmware]: 'Selected firmware is older than the current device firmware. You can continue, but downgrading may not be supported.',
   [DfuFileCheckResult.emptyFileName]: 'Select a DFU file before continuing.',
-  [DfuFileCheckResult.unsupportedFileType]: 'Unsupported DFU file type. Use a .bin or .zip file.',
+  [DfuFileCheckResult.unsupportedFileType]: 'Unsupported DFU file type. Use a .bin file.',
   [DfuFileCheckResult.fileNameError]: 'DFU file name format is not recognized.',
   [DfuFileCheckResult.warnUnverifiedFile]: 'Selected file has not been checked for compatibility! By continuing to use this file, you confirm that you understand the risk of bricking the connected device.',
   [DfuFileCheckResult.deviceHwTypeMismatch]: 'Hardware type does not match the connected device.',
@@ -669,7 +669,7 @@ function checkFilenameBasic(fileName) {
   }
   const last = parts[parts.length - 1];
   const ext = last.split('.').pop();
-  if (!ext || !['bin', 'zip'].includes(ext)) {
+  if (!ext || ext !== 'bin') {
     return DfuFileCheckResult.unsupportedFileType;
   }
   return DfuFileCheckResult.ok;

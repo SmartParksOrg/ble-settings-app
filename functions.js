@@ -93,7 +93,7 @@ const SETTINGS_FILES = [
     "settings-v8.0.0.json",
     "settings-v7.2.0.json",
     "settings-v7.1.0.json",
-    "settings_v7.0.0.json",
+    "settings-v7.0.0.json",
     "settings-v5.0.1.json",
     "settings-v6.15.0.json",
     "settings-v6.14.1.json",
