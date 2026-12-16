@@ -957,6 +957,7 @@
     const CMD_STATUS = 0xA4;
     const CMD_SEND_ALL_SETTINGS = 0xA7;
     const CMD_SET_LOCATION_AND_TIME = 0xAF;
+    const CMD_RESET_GPS = 0xA6;
     const CMD_SEND_POSITION = 0xA5;
     const CMD_CHECK_PIN = 0xC2;
     const CMD_SEND_SINGLE_VAL = 0xA3;
@@ -996,6 +997,7 @@
       'cmd_send_status_lr': 'Send Status to LoRaWAN',
       'cmd_send_position': 'Send position to LoRaWAN',
       'cmd_get_ublox_fix': 'Perform GPS fix now',
+      'cmd_reset_gps': 'Reset GPS module',
       'cmd_reset': 'Reboot device',
     };
     // Icon class (style.css) shown before each Actions button label.
@@ -1004,6 +1006,7 @@
       'cmd_send_status_lr': 'paper-plane',
       'cmd_send_position': 'ublox-location',
       'cmd_get_ublox_fix': 'location-crosshairs',
+      'cmd_reset_gps': 'refresh',
       'cmd_reset': 'power-off',
     };
     const actionIcon = name => `<span class="icon ${name}" aria-hidden="true"></span>`;
@@ -1107,6 +1110,8 @@
     let firmwareV5Mode = false;
     let hasLrJoinError = false;
     let ubloxFixPending = false;
+    let gpsResetPendingTimer = null;
+    const GPS_RESET_REPLY_TIMEOUT_MS = 15000;
     let ubloxFixTimeoutId = null;
     let ubloxFixCountdownId = null;
     let ubloxBusyStatus = false;
@@ -7838,13 +7843,22 @@
         const isUbloxFix = key === 'cmd_get_ublox_fix';
         const isReset = key === 'cmd_reset';
         const isJoin = key === 'cmd_join';
-        const isDisabled = isUbloxFix && ubloxBusyStatus;
+        const isGpsReset = key === 'cmd_reset_gps';
+        // Before firmware 8.0.0 gps_reset() cleared the u-blox error but left a GPS that had
+        // stopped after its cold-fix retries switched off until a reboot, so the button would
+        // hide the fault without curing it. The Commands card still lists the raw command.
+        if (isGpsReset && !firmwareAtLeast(8, 0)) {
+          return '';
+        }
+        const isDisabled = (isUbloxFix && ubloxBusyStatus) || (isGpsReset && gpsResetPendingTimer !== null);
         const disabledAttr = isDisabled ? ' disabled' : '';
         // The join command is the same either way; the label tells the person whether the
         // device reports a join error (so a join is needed) or is joined (so this re-joins).
         const label = isJoin ? (hasLrJoinError ? 'Join LoRaWAN' : 'Re-join LoRaWAN') : baseLabel;
         let title = '';
-        if (isDisabled) {
+        if (isGpsReset) {
+          title = 'Restarts the u-blox GPS receiver from cold and starts scheduled fixes again after they stopped on failed fixes. The next fix is a cold fix.';
+        } else if (isDisabled) {
           title = 'UBLOX is busy. Please wait.';
         } else if (isJoin) {
           title = hasLrJoinError
@@ -7853,7 +7867,7 @@
         }
         const titleAttr = title ? ` title="${title}"` : '';
         const classAttr = ` class="icon-button${isReset ? ' reboot-button' : (isJoin && hasLrJoinError ? ' join-needed-button' : '')}"`;
-        const onclickAttr = isReset ? ' onclick="requestRebootConfirm()"' : ` onclick="executeCommand('${command.id}')"`;
+        const onclickAttr = isReset ? ' onclick="requestRebootConfirm()"' : (isGpsReset ? ' onclick="resetGpsModule()"' : ` onclick="executeCommand('${command.id}')"`);
         return `<button id="command-button-${command.id}"${classAttr}${onclickAttr}${disabledAttr}${titleAttr}>${mainCommandIcons[key] ? actionIcon(mainCommandIcons[key]) : ''}${label}</button>`;
       }).join('');
 
@@ -7888,6 +7902,39 @@
         ` + mainCommandsElement.innerHTML;
       }
     }
+
+    // "Reset GPS module" in the Actions card (cmd_reset_gps, 20 A6 00; firmware 8.0 or newer). The
+    // firmware powers the receiver, cold-resets it, waits 2 s and checks that it answers before
+    // it replies, so the button stays disabled until the reply or for 15 s at most.
+    function clearGpsResetPending() {
+      if (gpsResetPendingTimer === null) {
+        return;
+      }
+      clearTimeout(gpsResetPendingTimer);
+      gpsResetPendingTimer = null;
+      displayMainCommands();
+    }
+
+    async function resetGpsModule() {
+      const command = settingsData?.commands?.cmd_reset_gps;
+      if (!command || gpsResetPendingTimer !== null) {
+        return;
+      }
+      gpsResetPendingTimer = setTimeout(() => {
+        gpsResetPendingTimer = null;
+        displayMainCommands();
+        showToast('The device did not answer the GPS reset.');
+      }, GPS_RESET_REPLY_TIMEOUT_MS);
+      displayMainCommands();
+      showToast('Resetting the GPS module…');
+      try {
+        await executeCommand(command.id);
+      } catch (error) {
+        clearGpsResetPending();
+        throw error;
+      }
+    }
+    window.resetGpsModule = resetGpsModule;
 
     function getSettingValueByKey(settingKey) {
       const setting = settingsData && settingsData.settings ? settingsData.settings[settingKey] : null;
@@ -8649,6 +8696,8 @@
       if (flashLogState.active) {
         showFlashLogFailure('Connection lost during log download.');
       }
+      clearTimeout(gpsResetPendingTimer);
+      gpsResetPendingTimer = null;
       resetCmdqState();
       resetFenceState();
       resetScanState('wifi');
@@ -9042,6 +9091,20 @@
           } else if (flashLogState.active) {
             showFlashLogFailure(`Device returned status 0x${data[4].toString(16).padStart(2, '0')}.`);
           }
+        } else if (port === 31 && data.length >= 5 && data[1] === MSG_CMD_CONFIRM && data[3] === CMD_RESET_GPS) {
+          clearGpsResetPending();
+          if (data[4] !== 0x01) {
+            log('GPS reset: the receiver did not answer after the reset.', true);
+            showToast('The GPS module did not answer after the reset. Reboot the device if this happens again.');
+          } else if (firmwareAtLeast(8, 0)) {
+            log('Device confirmed the GPS reset.');
+            showToast('GPS module reset. The next fix is a cold fix.');
+          } else {
+            // Sent from the Commands card: older firmware always answers "done".
+            log('GPS reset answered by firmware older than 8.0: a GPS that stopped after failed fixes stays off until a reboot.');
+            showToast('GPS reset sent. On firmware before 8.0 a GPS that stopped after failed fixes only starts again after a reboot.');
+          }
+          await requestStatusMessage();
         } else if (port === 31 && data.length >= 5 && data[1] === MSG_CMD_CONFIRM && data[3] === CMD_SET_LOCATION_AND_TIME) {
           // Handled here rather than in decodeMessage: the automatic update right after
           // connecting can be confirmed before the settings schema has loaded.

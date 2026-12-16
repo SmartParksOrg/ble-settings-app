@@ -887,6 +887,45 @@ async function actionsImport(tag) {
   check(`${tag} Actions: Import settings opens the settings file picker`, clicks === 1, { clicks });
   check(`${tag} Actions: every button carries an icon`, buttons.length > 0 && buttons.every(b => /\bicon\b/.test(b.icon)), buttons);
 }
+// Actions card: "Reset GPS module" (cmd_reset_gps, 20 A6 00) is offered on firmware 8.0 or newer
+// only; older firmware answers "done" while a GPS that stopped after failed fixes stays off.
+async function gpsReset(tag) {
+  await evaluate(FAKE_DEVICE);
+  const saved = await evaluate(`JSON.stringify(lastStatusInfo)`);
+  const state = () => evaluate(`(() => { const b = Array.from(document.querySelectorAll('#main-commands button')).find(x => x.textContent.trim() === 'Reset GPS module');
+    return { shown: Boolean(b), disabled: b ? b.disabled : null, icon: b ? (b.querySelector('.icon') || {}).className || '' : '',
+      sends: window.__writes.filter(w => w[0] === 0x20 && w[1] === 0xA6), statusRequests: window.__writes.filter(w => w[0] === 0x20 && w[1] === 0xA4).length,
+      toast: document.getElementById('toast').innerText }; })()`);
+  const withFw = (major, minor) => evaluate(`(() => { lastStatusInfo = { ...(lastStatusInfo || {}), ver_fw_major: ${major}, ver_fw_minor: ${minor} }; document.body.classList.add('has-status'); displayMainCommands(); return true; })()`);
+  const reply = ok => evaluate(`(() => { document.getElementById('toast').innerText = ''; handleNotifications({ target: { value: new DataView(new Uint8Array([31, 0xF3, 2, 0xA6, ${ok}]).buffer) } }); return true; })()`);
+  await withFw(7, 3);
+  const old = await state();
+  await withFw(8, 0);
+  const shown = await state();
+  await evaluate(`(() => { Array.from(document.querySelectorAll('#main-commands button')).find(x => x.textContent.trim() === 'Reset GPS module').click(); return true; })()`);
+  await sleep(100);
+  const sent = await state();
+  await evaluate(`(() => { resetGpsModule(); return true; })()`);
+  await sleep(100);
+  const again = await state();
+  await reply(1);
+  await sleep(100);
+  const done = await state();
+  await evaluate(`(() => { resetGpsModule(); return true; })()`);
+  await sleep(100);
+  await reply(0);
+  await sleep(100);
+  const failed = await state();
+  await withFw(7, 3);
+  await reply(1);
+  await sleep(100);
+  const oldReply = await state();
+  await evaluate(`(() => { lastStatusInfo = ${saved}; displayMainCommands(); return true; })()`);
+  check(`${tag} actions: Reset GPS module is hidden on firmware 7.3 and shown with an icon on 8.0`, !old.shown && shown.shown && !shown.disabled && /\bicon\b/.test(shown.icon), { old, shown });
+  check(`${tag} actions: Reset GPS module sends 20 A6 00 once and stays disabled until the reply`, sent.sends.length === 1 && JSON.stringify(sent.sends[0]) === JSON.stringify([0x20, 0xA6, 0]) && sent.disabled && again.sends.length === 1, { sent, again });
+  check(`${tag} actions: the confirmed GPS reset says the next fix is cold, re-enables the button and refreshes the status`, /GPS module reset/.test(done.toast) && !done.disabled && done.statusRequests === sent.statusRequests + 1, { done });
+  check(`${tag} actions: a failed GPS reset names the receiver, and a reply on older firmware names the reboot`, failed.sends.length === 2 && /did not answer after the reset/.test(failed.toast) && !failed.disabled && /before 8\.0/.test(oldReply.toast), { failed, oldReply });
+}
 // Post-DFU reconnect (Chrome on macOS can wait on gatt.connect() forever): an attempt is cut off
 // and cancelled, the overlay offers "Scan for device" after a minute of trying, and a device picked
 // there replaces the hanging attempt instead of being ignored.
@@ -1426,7 +1465,7 @@ try {
   for (const page of (process.env.ONLY ? [`/${process.env.ONLY}.html`] : ['/composer.html', '/index.html'])) {
     const tag = `[${page.slice(1, -5)} ${ios ? 'ios' : mobile ? 'mobile' : 'desktop'}]`;
     const scenarios = [fixInterval, nightInterval, minSatellites, coordinate, utcHour, listInterval, exportPath, vhfPreview, gpsViews];
-    if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, importBleAdv, bleAdvOff, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, flashLogStream, dfuPage, offlineCache);
+    if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, importBleAdv, bleAdvOff, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, gpsReset, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, flashLogStream, dfuPage, offlineCache);
     for (const scenario of scenarios.filter(f => !process.env.SCENARIO || process.env.SCENARIO.split(',').includes(f.name))) {
       await loadPage(page);
       try { await scenario(tag, page); } catch (error) { check(`${tag} ${scenario.name}`, false, { error: error.message }); }

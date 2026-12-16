@@ -272,6 +272,20 @@ app says "not available" on it while satellite is off):
    modem"; plug it back in and tap the test: "detected".
 5. On a CollarEdge: no modem line in the Status card, the panel says the type has no modem port.
 
+## Reset GPS module button (2026-12-16, hardware test pending)
+
+The Actions card offers "Reset GPS module" (`20 A6 00`) on firmware 8.0 or newer (see README,
+Actions card); the behaviour comes from reading gps.c, not from a collar. Verify on SP051307:
+
+1. On 8.0.x: tap the button; it is disabled for a few seconds, the toast "GPS module reset. The
+   next fix is a cold fix." appears and the status refreshes. Note how long the reply takes
+   (expected about 3 s; the app waits 15 s). "Perform GPS fix now" afterwards is a cold fix.
+2. Cover the antenna until the status shows the u-blox error (cold retries used up), uncover,
+   tap the button: the error clears and scheduled fixes come back without a reboot.
+3. Tap it while a fix is running (button "Perform GPS fix now" greyed out) and note what the
+   collar does; the app does not block this.
+4. On a collar with firmware before 8.0: the button is absent from Actions.
+
 ## GPS day timeline and hot/cold fixes (2026-11-26, hardware test and firmware questions pending)
 
 The Positioning panel draws the day and the two kinds of fix from a model of firmware 8.0.3 (see

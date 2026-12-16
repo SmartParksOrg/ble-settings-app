@@ -625,6 +625,20 @@ when credentials are skipped. Every Actions button carries a small white icon be
 have yet, satellite, satellite dish, ban, crosshairs, broadcast tower and paper plane, are Font
 Awesome Free 6.7.2 like the others).
 
+"Reset GPS module" (2026-12-16) sends `cmd_reset_gps` (`20 A6 00`) and is shown only on firmware
+8.0 or newer. The command exists in every schema, but until 8.0.0 `gps_reset()` in the firmware's
+`gps.c` only cleared the retry counters and the u-blox error: a GPS that had stopped after its
+cold-fix retries stayed switched off (`prv_ctx.enabled`) until a reboot, so the status looked
+healthy while no fix was taken (checked in 6.15.0 and 7.3.0; the 8.0.0 changelog names the fix).
+From 8.0.0 the firmware removes the backup supply, cold-resets the receiver, waits 2 s, checks
+that it answers, and then clears the fix state, so scheduled fixes start again with a cold fix.
+It replies with `cmd_confirm` after those few seconds: 1 shows "GPS module reset. The next fix
+is a cold fix." and refreshes the status, 0 means the receiver did not answer after the reset.
+The button is disabled until the reply (15 s at most) and asks no confirmation, since nothing
+is lost but the receiver's backup data. The Commands card still lists the raw command on every
+firmware; a reply there on firmware before 8.0 says that only a reboot restarts a stopped GPS.
+Harness scenario `gpsReset`.
+
 "Send satellite buffer now" (2026-11-11) sends `cmd_send_sat_buffer` (`20 C6 00`): the collar
 sends the messages queued for satellite over Iridium at once, or a status message when the
 queue is empty (`satellite_handle_commands` in the firmware's `satellite.c`). The button is only
