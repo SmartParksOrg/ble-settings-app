@@ -3143,8 +3143,33 @@ function summarizeAirQuality(decoded) {
     return parts.length ? `Air quality: ${parts.join('; ')}` : 'Air quality: no sensor data';
 }
 
+// Port 31, id 0xFD: the reply to cmd_get_mac (B7), the collar's Bluetooth address. The six
+// bytes come as Zephyr holds them, least significant first (get_mac in bt_interface.c copies
+// addr.a.val), so the address is written from the last byte to the first.
+function formatBleMacAddress(body) {
+    const bytes = Array.from(body || []);
+    if (bytes.length < 6) {
+        return '';
+    }
+    return bytes.slice(0, 6).reverse().map(byte => byte.toString(16).padStart(2, '0').toUpperCase()).join(':');
+}
+
+// The name a collar advertises while its device_name setting is empty: "SP" and the last three
+// bytes of the address in lower-case hex (ble_adv_device_name_update in bt_adv.c), so SP051039
+// belongs to an address that ends in 05:10:39.
+function defaultCollarNameFromMac(body) {
+    const bytes = Array.from(body || []);
+    if (bytes.length < 6) {
+        return '';
+    }
+    return 'SP' + [bytes[2], bytes[1], bytes[0]].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 // One-line summaries per message key, plus optional detail rows for the fold in the Logs card.
 const MESSAGE_SUMMARIZERS = {
+    msg_mac_id: {
+        summarize: body => `Bluetooth MAC address ${formatBleMacAddress(body) || 'incomplete'}`
+    },
     msg_flash_status: {
         summarize: body => summarizeFlashStatus(decodeFlashStatusMessage(body))
     },
@@ -3209,7 +3234,6 @@ const MESSAGE_SUMMARIZERS = {
 const MESSAGES_WITHOUT_DECODER = [
     'msg_read_flash',      // port 29 container of stored records, unpacked by parseFlashLogRecords
     'msg_cmd_confirm',     // command reply, handled where the command was sent
-    'msg_mac_id',          // reply to cmd_get_mac, 6 raw bytes
     'msg_lp0_commands',    // opaque LP0 peer command frames (custom port 33)
     'msg_lp0_ping',        // never sent by the firmware (see lp0-port-22 note); decoded as a short position if it were
     'msg_rf_scan',         // RF scanner, removed in firmware 7.1

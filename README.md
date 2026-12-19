@@ -158,7 +158,10 @@ browser with its own Web Bluetooth stack. The app detects iOS WebKit (and a miss
   characteristic keeps Zephyr's build default, and a collar the phone has met before shows
   under that name in Bluefy's picker and in `device.name`. The picker is Bluefy's own and cannot
   be changed from the page. The app shows the `device_name` setting in the device card and uses
-  it in log file names once the collar reports it (`getCollarDisplayName`); reconnects still
+  it in log file names once the collar reports it (`getCollarDisplayName`); an empty setting
+  means the default "SP" + address name, which the app builds from the collar's Bluetooth
+  address since 2026-12-19 (see "Bluetooth address in the device card"), so the card says
+  SP051039 where the browser says Zephyr. Reconnects still
   match on `device.name`, which is what `getDevices()` returns. The fix belongs in the firmware:
   `CONFIG_BT_DEVICE_NAME_DYNAMIC=y` and a `bt_set_name()` call in `ble_adv_device_name_update`,
   after which iOS picks up the SP name at the next connection (see to-do.md).
@@ -599,6 +602,38 @@ settings blocks are hidden because the panels edit those settings now.
   READMEs document (VHF beeps per burst, S-Band send modes, port bitmasks, satellite retry
   timing, air quality duty cycle, report-empty options). Settings the firmware does not
   document keep a plain label without claims about behaviour.
+
+## Bluetooth address in the device card
+
+The device card shows the collar's Bluetooth MAC address in small grey print after the name
+("SP051039 E5:3B:2A:05:10:39"), so a person on an iPhone or a Mac, where the picker can call
+every known collar "Zephyr", can see which collar is connected (2026-12-19). Web Bluetooth never
+gives a page the address, so the app asks the collar: the first status message of a connection
+sends `cmd_get_mac` (`20 B7 00`, in every schema since v4.4.2), and the reply `msg_mac_id`
+(port 31, `FD 06` and six bytes) fills the card. The bytes come least significant first
+(`get_mac` in the firmware's `bt_interface.c` copies `addr.a.val`), so the app writes them in
+reverse (`formatBleMacAddress` in `functions.js`). A reply that does not come is asked for again
+with the next status message, three times a connection at most; the LR update and v5 driver
+firmware are not asked. The address is cleared on disconnect.
+
+- The default name is "SP" and the last three address bytes in lower-case hex
+  (`ble_adv_device_name_update` in `bt_adv.c`), so an address ending in 05:10:39 belongs to
+  SP051039. When the collar reports an empty `device_name`, the card and the log file names use
+  that name (`defaultCollarNameFromMac`) instead of the browser's `device.name`.
+- It takes no extra line on a wide screen. On a phone it drops under the name in 11 px; when
+  even that is too narrow (a pending-changes chip next to it) the start is cut and the end
+  stays, and the compact card that sticks to the top while scrolling leaves it out.
+- "Copy device info" (Actions card) puts the address right after the device name (Tim,
+  2026-12-19): name, address, DevEUI, app key and so on, so every later column sits one place
+  further than in a sheet filled before this date. Empty fields are left out as before, so a
+  collar without a `device_name` starts with the address.
+- The Debug log writes "Bluetooth MAC address: ..." when the reply arrives, also for a
+  `cmd_get_mac` sent from the Commands card.
+- The address cannot help in the picker itself. On macOS and iOS the system hides the real
+  address from apps: the address Chrome on a Mac prints behind a name ("Zephyr
+  (B8:00:84:82:47:BE)") is made up by Chrome from a per-computer identifier, differs per Mac
+  and matches nothing on the collar. Only the firmware fix (the GATT Device Name, issue #773)
+  puts the SP name in the picker. Harness scenario `deviceMac`.
 
 ## Status card
 

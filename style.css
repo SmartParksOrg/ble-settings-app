@@ -5224,9 +5224,36 @@ html {
 .device-name-row {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 0 8px;
     min-width: 0;
     font-size: 18px;
+}
+
+.device-name-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+/* Bluetooth address after the name, in small print; it drops under the name when the row is
+   too narrow, and the compact (stuck) card on a phone leaves it out like the type line. When
+   even that line is too narrow (a phone with the pending chip) the start is cut, not the end:
+   the last three bytes are the digits of the SP name. */
+.device-mac {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    color: rgba(31, 42, 35, 0.6);
+    white-space: nowrap;
 }
 
 .device-section.is-stuck .device-name-row {
@@ -5321,7 +5348,8 @@ body.bootstrapping .sticky-status-dot {
         height: 44px;
     }
 
-    .device-section.is-stuck .device-type {
+    .device-section.is-stuck .device-type,
+    .device-section.is-stuck .device-mac {
         display: none;
     }
 

@@ -272,6 +272,24 @@ app says "not available" on it while satellite is off):
    modem"; plug it back in and tap the test: "detected".
 5. On a CollarEdge: no modem line in the Status card, the panel says the type has no modem port.
 
+## Bluetooth address in the device card (2026-12-19, hardware test pending)
+
+The device card shows the collar's Bluetooth MAC address after the name and "Copy device info"
+carries it (see README, Bluetooth address in the device card). The byte order and the default
+name come from reading bt_interface.c and bt_adv.c, not from a collar. Verify on SP051307:
+
+1. Connect: within a second or two the address appears in small print after the name and ends
+   in 05:13:07 (the digits of the default name); the Debug log has `20 B7 00` and "Bluetooth
+   MAC address: ...". Compare the whole address with nRF Connect on Android.
+2. On an iPhone (Bluefy) or a Mac where the picker lists the collar as "Zephyr": after
+   connecting, the card shows the SP name and the address. Note that the address in Chrome's
+   picker on a Mac is not this address (Chrome makes it up per computer).
+3. Copy device info, paste in a sheet: the address is the second column, after the name.
+4. On a phone: the address sits under the name, the card is not noticeably taller, and the
+   compact card while scrolling shows the name only.
+5. On a collar with a custom device_name: the card shows that name, with the address after it.
+6. An old collar (6.x): the address still appears; if not, send the Debug log.
+
 ## Reset GPS module button (2026-12-16, hardware test pending)
 
 The Actions card offers "Reset GPS module" (`20 A6 00`) on firmware 8.0 or newer (see README,

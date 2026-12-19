@@ -887,6 +887,42 @@ async function actionsImport(tag) {
   check(`${tag} Actions: Import settings opens the settings file picker`, clicks === 1, { clicks });
   check(`${tag} Actions: every button carries an icon`, buttons.length > 0 && buttons.every(b => /\bicon\b/.test(b.icon)), buttons);
 }
+// Device card: the collar's Bluetooth address follows the name in small print. The first status
+// of a connection asks for it (cmd_get_mac, 20 B7 00), the reply fills the card and "Copy device
+// info", a collar without a device_name gets its advertised "SP" + address name even when the
+// browser calls it Zephyr, and a disconnect clears it.
+async function deviceMac(tag) {
+  await evaluate(FAKE_DEVICE);
+  const status = `handleNotifications({ target: { value: new DataView(new Uint8Array([4, 0, 0, 0, 0, 100, 0, 128, 3, 128, 128, 128, 0x18, 0x80, 0x55, 0, 0]).buffer) } })`;
+  const state = () => evaluate(`(() => { const el = document.getElementById('device-mac'); const name = document.getElementById('sticky-status-name'); const row = name.parentElement.getBoundingClientRect();
+    const card = document.getElementById('sticky-status-bar').getBoundingClientRect(); const box = el.getBoundingClientRect();
+    return { text: el.textContent, shown: box.width > 0, name: name.textContent, asks: window.__writes.filter(w => w[0] === 0x20 && w[1] === 0xB7), copied: window.__copied,
+      fontSize: parseFloat(getComputedStyle(el).fontSize), nameSize: parseFloat(getComputedStyle(name).fontSize), inside: box.width === 0 || (box.left >= card.left && box.right <= card.right + 0.5), cardHeight: Math.round(card.height), rowHeight: Math.round(row.height) }; })()`);
+  await evaluate(`(() => { window.__savedDevice = device; window.__savedName = currentSettingValues.get(String(settingsData.settings.device_name.id));
+    window.__copied = null; navigator.clipboard.writeText = text => { window.__copied = text; return Promise.resolve(); };
+    window.scrollTo(0, 0); document.body.classList.add('connected', 'has-status');
+    device = { name: 'Zephyr', gatt: { connected: true } }; autoLoaded = true; lrUpdateMode = false; firmwareV5Mode = false; resetCollarMac();
+    updateSettingDisplay(settingsData.settings.device_name.id, ''); ${status}; return true; })()`);
+  await sleep(150);
+  const asked = await state();
+  await evaluate(`(() => { handleNotifications({ target: { value: new DataView(new Uint8Array([31, 0xFD, 6, 0x39, 0x10, 0x05, 0x2A, 0x3B, 0xE5]).buffer) } }); return true; })()`);
+  await sleep(100);
+  await evaluate(`(() => { ${status}; copyDeviceInfo(); return true; })()`);
+  await sleep(150);
+  const known = await state();
+  await evaluate(`(() => { updateSettingDisplay(settingsData.settings.device_name.id, 'LION7'); copyDeviceInfo(); return true; })()`);
+  await sleep(100);
+  const named = await state();
+  await evaluate(`(() => { resetCollarMac(); copyDeviceInfo(); return true; })()`);
+  await sleep(100);
+  const cleared = await state();
+  await evaluate(`(() => { device = window.__savedDevice; updateSettingDisplay(settingsData.settings.device_name.id, window.__savedName === undefined ? '' : window.__savedName); return true; })()`);
+  check(`${tag} device card: the first status asks for the Bluetooth address (20 B7 00), nothing is shown before the reply`, asked.asks.length === 1 && JSON.stringify(asked.asks[0]) === JSON.stringify([0x20, 0xB7, 0]) && !asked.shown && asked.name === 'Zephyr', asked);
+  check(`${tag} device card: the address follows the name in small print, inside the card, and is not asked for again`, known.text === 'E5:3B:2A:05:10:39' && known.shown && known.inside && known.fontSize <= 12 && known.fontSize < known.nameSize && known.asks.length === 1, known);
+  check(`${tag} device card: a collar without a device name shows its advertised SP name instead of Zephyr`, known.name === 'SP051039' && named.name === 'LION7' && named.text === 'E5:3B:2A:05:10:39', { known: known.name, named: named.name });
+  check(`${tag} Copy device info carries the Bluetooth address right after the name`, /^E5:3B:2A:05:10:39(\t|$)/.test(known.copied || '') && /^LION7\tE5:3B:2A:05:10:39(\t|$)/.test(named.copied || ''), { known: known.copied, named: named.copied });
+  check(`${tag} device card: the address is cleared with the connection`, !cleared.shown && cleared.text === '' && !/E5:3B/.test(cleared.copied || ''), cleared);
+}
 // Actions card: "Reset GPS module" (cmd_reset_gps, 20 A6 00) is offered on firmware 8.0 or newer
 // only; older firmware answers "done" while a GPS that stopped after failed fixes stays off.
 async function gpsReset(tag) {
@@ -1465,7 +1501,7 @@ try {
   for (const page of (process.env.ONLY ? [`/${process.env.ONLY}.html`] : ['/composer.html', '/index.html'])) {
     const tag = `[${page.slice(1, -5)} ${ios ? 'ios' : mobile ? 'mobile' : 'desktop'}]`;
     const scenarios = [fixInterval, nightInterval, minSatellites, coordinate, utcHour, listInterval, exportPath, vhfPreview, gpsViews];
-    if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, importBleAdv, bleAdvOff, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, gpsReset, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, flashLogStream, dfuPage, offlineCache);
+    if (page === '/index.html') scenarios.push(applyFlow, applyMismatch, importSelect, importBleAdv, bleAdvOff, overlayScroll, cmdqEnable, autoLocationTime, satelliteSend, satelliteModemCheck, gpsReset, deviceMac, scanPicker, noBluetoothNote, featuresCard, actionsImport, dfuReconnect, dfuList, dfuVersion, lp0Offload, newLogsDownload, flashLogStream, dfuPage, offlineCache);
     for (const scenario of scenarios.filter(f => !process.env.SCENARIO || process.env.SCENARIO.split(',').includes(f.name))) {
       await loadPage(page);
       try { await scenario(tag, page); } catch (error) { check(`${tag} ${scenario.name}`, false, { error: error.message }); }

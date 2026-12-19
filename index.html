@@ -283,8 +283,11 @@
         <span id="device-icon" class="device-icon" aria-hidden="true"></span>
         <span class="device-text">
           <span class="device-name-row">
-            <span class="sticky-status-dot" aria-hidden="true"></span>
-            <span id="sticky-status-name" class="sticky-status-name">Device</span>
+            <span class="device-name-main">
+              <span class="sticky-status-dot" aria-hidden="true"></span>
+              <span id="sticky-status-name" class="sticky-status-name">Device</span>
+            </span>
+            <span id="device-mac" class="device-mac hidden" title="Bluetooth MAC address"><bdi dir="ltr"></bdi></span>
           </span>
           <span id="device-type-label" class="device-type">Connecting...</span>
         </span>
@@ -975,6 +978,8 @@
     const MSG_TIMESTAMP = 0x97;
     const MSG_CMD_CONFIRM = 0xF3;
     const MSG_LAST_POSITION = 0xFE;
+    const MSG_MAC_ID = 0xFD;
+    const CMD_GET_MAC = 0xB7;
     const MSG_LR_MESSAGING = 0x90;
     const MSG_LR_MESSAGING_TIMESTAMP = 0xF0;
     const LR_MESSAGING_MAX_LEN = 46;
@@ -1864,6 +1869,14 @@
         const el = byId('sticky-status-name');
         if (el) el.textContent = name || 'Device';
       }
+      // The Bluetooth address in small print after the name: on an iPhone or a Mac the picker
+      // can list the collar as "Zephyr", and the address is what tells collars apart.
+      function setMac(mac) {
+        const el = byId('device-mac');
+        if (!el) return;
+        el.firstElementChild.textContent = mac || '';
+        el.classList.toggle('hidden', !mac);
+      }
       // Icon and type line from the status message: the Connect app's animal for the
       // firmware type (hardware type as fallback), the hardware name and version after it.
       function setType(info) {
@@ -1915,10 +1928,11 @@
         stuck = false;
         render();
         setDevice('');
+        setMac('');
         setStatus(null);
         setPending(0, 0);
       }
-      return { init, setDevice, setStatus, setPending, reset };
+      return { init, setDevice, setMac, setStatus, setPending, reset };
     })();
 
     function setConnectionBootstrapState(active, title = 'Connecting...', text = 'Preparing device data.') {
@@ -7560,6 +7574,7 @@
 
       const values = [
         safeGetValue("device_name"),
+        getCollarMacAddress(),
         safeGetValue("device_eui"),
         safeGetValue("app_key"),
         safeGetValue("app_eui"),
@@ -8690,6 +8705,7 @@
       }
       settingsDraft.reset();
       currentSettingValues.clear(); // the next collar must not inherit this one's values
+      resetCollarMac();
       resetSatelliteModem();
       setBleReconnectOverlayVisible(false);
       const wasUserRequestedDisconnect = userRequestedDisconnect;
@@ -8828,6 +8844,7 @@
         setConnectionBootstrapState(true, 'Connecting...', 'Opening Bluetooth connection.');
         userRequestedDisconnect = false;
         autoLoaded = false;
+        resetCollarMac();
 
         device = selectedDevice;
         window.device = device;
@@ -8877,13 +8894,46 @@
     // Device Name it read at an earlier connection, and the firmware leaves that at Zephyr's
     // build default; only the advertising packet carries "SP...". So device.name can be the
     // Zephyr name there, while the device_name setting is what the collar advertises. An empty
-    // device_name means the firmware's "SP" + MAC default, which the app cannot see.
+    // device_name means the firmware's "SP" + MAC default, which the app builds from the
+    // address the collar reports (cmd_get_mac) once the setting has arrived empty.
     // Reconnect matching keeps using device.name: that is what getDevices() reports.
     function getCollarDisplayName() {
       const setting = settingsData && settingsData.settings ? settingsData.settings.device_name : null;
       const reported = setting ? currentSettingValues.get(String(setting.id)) : undefined;
       const name = typeof reported === 'string' ? reported.replace(/\0/g, '').trim() : '';
-      return name || (device && device.name) || '';
+      const fromMac = typeof reported === 'string' && !name && collarMacBytes ? defaultCollarNameFromMac(collarMacBytes) : '';
+      return name || fromMac || (device && device.name) || '';
+    }
+
+    // The collar's Bluetooth address. Web Bluetooth never gives a page the address, so the app
+    // asks the collar itself (cmd_get_mac, 20 B7 00; the reply is msg_mac_id on port 31). It is
+    // asked for with a status message until it is known, three times a connection at most.
+    let collarMacBytes = null;
+    let collarMacRequests = 0;
+
+    function getCollarMacAddress() {
+      return collarMacBytes ? formatBleMacAddress(collarMacBytes) : '';
+    }
+
+    function resetCollarMac() {
+      collarMacBytes = null;
+      collarMacRequests = 0;
+      stickyStatus.setMac('');
+    }
+
+    function requestCollarMac() {
+      if (collarMacBytes || collarMacRequests >= 3 || lrUpdateMode || firmwareV5Mode) {
+        return;
+      }
+      collarMacRequests += 1;
+      executeBleCommand([0x20, CMD_GET_MAC, 0x00]);
+    }
+
+    function handleCollarMacReply(bytes) {
+      collarMacBytes = Array.from(bytes);
+      log(`Bluetooth MAC address: ${getCollarMacAddress()}`);
+      stickyStatus.setMac(getCollarMacAddress());
+      stickyStatus.setDevice(getCollarDisplayName());
     }
 
     const UART_OPTIONAL_SERVICES = [
@@ -9135,6 +9185,9 @@
             timestampEl.textContent = new Date(timestamp * 1000).toLocaleString("nl-NL");
           }
           log(`Decoded: timestamp = ${JSON.stringify(timestamp)}`);
+        } else if (port === 31 && data[1] === MSG_MAC_ID && data.length >= 9) {
+          // Handled here rather than in decodeMessage: the reply can arrive before the schema.
+          handleCollarMacReply(data.slice(3, 9));
         } else if (port === 31 && data[1] === MSG_LAST_POSITION) {
           lastPositionMessage = decodeLastPositionMessage(data.slice(3));
           const locationEl = document.getElementById('ublox-location');
@@ -9157,6 +9210,7 @@
             autoSelectAndLoadSettings(statusMessage);
             autoSetLocationAndTime();
           }
+          requestCollarMac();
         } else {
           await decodeMessage(data);
         }

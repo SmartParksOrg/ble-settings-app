@@ -426,6 +426,13 @@ test('the shared message decoders mirror the firmware TTN decoder layouts', () =
     const ctx = app();
     const plain = value => JSON.parse(JSON.stringify(value));
     const describe = (key, body) => ctx.describeMessageBody(key, Uint8Array.from(body));
+    // Bluetooth address (reply to cmd_get_mac): six bytes, least significant first; the default
+    // advertised name is "SP" + the last three address bytes in lower-case hex.
+    assert.equal(ctx.formatBleMacAddress([0x39, 0x10, 0x05, 0x2a, 0x3b, 0xe5]), 'E5:3B:2A:05:10:39');
+    assert.equal(ctx.defaultCollarNameFromMac([0x39, 0x10, 0x05, 0x2a, 0x3b, 0xe5]), 'SP051039');
+    assert.equal(ctx.defaultCollarNameFromMac([0xcd, 0xab, 0x0f, 0x2a, 0x3b, 0xe5]), 'SP0fabcd');
+    assert.equal(ctx.formatBleMacAddress([1, 2, 3]), '');
+    assert.equal(describe('msg_mac_id', [0x39, 0x10, 0x05, 0x2a, 0x3b, 0xe5]), 'Bluetooth MAC address E5:3B:2A:05:10:39');
     // Flash status: % used, count u32 LE.
     assert.deepEqual(plain(ctx.decodeFlashStatusMessage([42, 0x10, 0x27, 0, 0])), { usedPercent: 42, messageCount: 10000 });
     assert.equal(describe('msg_flash_status', [42, 0x10, 0x27, 0, 0]), 'Flash 42% used, 10000 messages stored');
